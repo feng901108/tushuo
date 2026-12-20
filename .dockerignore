@@ -1,0 +1,7 @@
+node_modules
+dist
+data
+.npm-cache
+.git
+tests/artifacts
+server/access.json

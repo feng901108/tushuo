@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.npm-cache/
+.DS_Store
+data/
+tests/artifacts/
+*.log
+dist-path/
+.env
+.env.*
+!.env.example
+server/access.json
+*.pem
+*.key

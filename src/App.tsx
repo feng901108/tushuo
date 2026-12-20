@@ -1,0 +1,176 @@
+import { useEffect, useState } from 'react'
+import { AlertCircle, ArrowLeft, LoaderCircle } from 'lucide-react'
+import HomePage from './components/HomePage'
+import type { UploadUiState } from './components/HomePage'
+import Workspace from './components/Workspace'
+import { BrandMark, Wordmark } from './components/Logo'
+import {
+  createProject,
+  deriveProjectTitle,
+  errorToMessage,
+  getLocalProject,
+  getPathRole,
+  getProject,
+  rememberLocalProject,
+  uploadDrawing,
+  withBase
+} from './api'
+import type { Project, Role } from './types'
+
+type RouteInfo = ReturnType<typeof getPathRole>
+
+interface GateState {
+  status: 'loading' | 'ready' | 'error'
+  project?: Project
+  key?: string
+  error?: string
+}
+
+function ProjectGate({ route }: { route: RouteInfo }) {
+  const [state, setState] = useState<GateState>({ status: 'loading' })
+
+  useEffect(() => {
+    let cancelled = false
+    setState({ status: 'loading' })
+    ;(async () => {
+      if (route.kind === 'invalid' || !route.id) return
+      let key = ''
+      let fallbackRole: Role = 'edit'
+      if (route.kind === 'share') {
+        key = route.key ?? ''
+        fallbackRole = 'view'
+        if (!key) {
+          if (!cancelled) setState({ status: 'error', error: '这个分享链接不完整：缺少查看钥匙。' })
+          return
+        }
+      } else {
+        const local = getLocalProject(route.id)
+        key = route.key || local?.editToken || ''
+        if (!key) {
+          if (!cancelled) {
+            setState({
+              status: 'error',
+              error: '这台设备上没有这个项目的编辑入口。可能清理过浏览器记录；请回到首页，或让分享者重新发你只读链接。'
+            })
+          }
+          return
+        }
+      }
+      try {
+        const response = await getProject(route.id, key)
+        if (cancelled) return
+        const project: Project = {
+          ...response.project,
+          role: response.project.role ?? fallbackRole
+        }
+        // A one-time owner recovery link (…/p/<id>?k=<editToken>) stores the
+        // edit credential on this device and removes it from the address bar.
+        if (route.kind === 'owner' && route.key) {
+          rememberLocalProject({
+            id: project.id,
+            editToken: key,
+            title: project.title,
+            createdAt: project.createdAt
+          })
+          window.history.replaceState({}, '', withBase(`/p/${project.id}`))
+        }
+        setState({ status: 'ready', project, key })
+      } catch (error) {
+        if (cancelled) return
+        setState({ status: 'error', error: errorToMessage(error, '这个项目现在打不开') })
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [route.kind, route.id, route.key])
+
+  if (state.status === 'loading') {
+    return (
+      <div className="gate-screen">
+        <BrandMark size={48} />
+        <span className="eyebrow">TUSHUO</span>
+        <h1>正在打开项目…</h1>
+        <p><LoaderCircle size={16} className="spin" /> 很快就好</p>
+      </div>
+    )
+  }
+
+  if (state.status === 'error' || !state.project || !state.key) {
+    return (
+      <div className="gate-screen is-error">
+        <span className="gate-icon"><AlertCircle size={28} /></span>
+        <span className="eyebrow">NOT FOUND</span>
+        <h1>这个项目打不开</h1>
+        <p>{state.error ?? '页面不存在。'}</p>
+        <a href={withBase('/')} className="btn primary"><ArrowLeft size={16} /> 回到图说首页</a>
+      </div>
+    )
+  }
+
+  return (
+    <Workspace
+      key={state.project.id}
+      initialProject={state.project}
+      accessKey={state.key}
+      role={state.project.role}
+    />
+  )
+}
+
+export default function App() {
+  const route = getPathRole(window.location.pathname)
+  const [upload, setUpload] = useState<UploadUiState | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const startFromFile = async (file: File) => {
+    setError(null)
+    setUpload({ fileName: file.name, percent: 0, phase: 'creating' })
+    let created: Awaited<ReturnType<typeof createProject>> | null = null
+    try {
+      created = await createProject(deriveProjectTitle(file.name))
+      setUpload({ fileName: file.name, percent: 0, phase: 'uploading' })
+      const response = await uploadDrawing(
+        created.project.id,
+        created.editToken,
+        file,
+        (percent) => setUpload({ fileName: file.name, percent, phase: 'uploading' })
+      )
+      rememberLocalProject({
+        id: created.project.id,
+        editToken: created.editToken,
+        title: response.project.title,
+        createdAt: response.project.createdAt
+      })
+      window.location.assign(withBase(`/p/${created.project.id}`))
+    } catch (caught) {
+      setUpload(null)
+      setError(errorToMessage(caught, '没有成功建立项目，请稍后再试'))
+    }
+  }
+
+  if (route.kind === 'home') {
+    return (
+      <HomePage
+        upload={upload}
+        error={error}
+        onStart={(file) => void startFromFile(file)}
+        onOpenRecord={(record) => window.location.assign(withBase(`/p/${record.id}`))}
+      />
+    )
+  }
+
+  if (route.kind === 'invalid') {
+    return (
+      <div className="gate-screen is-error">
+        <Wordmark compact />
+        <span className="eyebrow">404</span>
+        <h1>这里没有图纸</h1>
+        <p>链接可能写错了，或者页面已经搬走。</p>
+        <a href={withBase('/')} className="btn primary"><ArrowLeft size={16} /> 回到图说首页</a>
+      </div>
+    )
+  }
+
+  return <ProjectGate route={route} />
+}

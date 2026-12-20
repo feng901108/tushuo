@@ -1,0 +1,209 @@
+# 图说 · 设计沟通白板
+
+> 给不会 CAD 的人用的图纸沟通网页：上传 DWG / DXF → 像看地图一样缩放 → 在图纸上贴图片、视频和便签，告诉设计方“这块我们要什么” → 框一块区域，打印白底彩线的确认图 → 发一条只读链接让对方在线看明白。
+
+![图说工作台](./demo/screenshot-workspace.png)
+
+[工作台大图](./demo/screenshot-workspace.png) · [批注清单](./demo/screenshot-panel.png) · [编辑批注](./demo/screenshot-detail.png)
+
+## 现在就能打开（内部访问需登录 · 源码 AGPL-3.0 公开）
+
+**正式入口就是 `tushuo.spotlightculture.com`（打开后先登录内部账号）：**
+
+- **工作台**：https://tushuo.spotlightculture.com/
+- **示例只读页**（需先登录）：https://tushuo.spotlightculture.com/s/p_8ceb32cd72?k=BTjtAEPPrixieEhnUt9KVFskPpxPCFj6cewCdlhykh4
+- **源代码**：公开在 [https://github.com/feng901108/tushuo](https://github.com/feng901108/tushuo)（AGPL-3.0-only）；登录页 / 帮助里也有「查看源代码」。
+- 手机 / 平板直接点上面链接即可；首页上传框下面也有「没带图纸？先看一个成品示例」。
+- DNS：`tushuo.spotlightculture.com` → A `101.43.223.181`（2026-12-19 通过腾讯云 DNSPod API 添加）；HTTPS 证书由 Caddy 自动向 Let's Encrypt 申请，自动续期。
+- 服务器：腾讯云 101.43.223.181；容器 `tushuo-app`；部署与重新发布见 [`docs/公网访问.md`](./docs/公网访问.md)。
+
+> 早期临时借用的 `gongxiao.spotlightculture.com/tushuo/` 路径和 nip.io 备用入口已下线，不再使用。`tushuo.spotlightculture.com` 与 `gongxiao.spotlightculture.com` 共用同一台 Caddy（按域名分流），原有供销社/公众号系统不受影响。
+
+## 先看效果
+
+- **示例项目：邻里茶铺 · 一层平面改造沟通**（5 条批注：入口便签、吧台参考图、座位区参考视频、厨房便签、卡座标记）。
+- 公网示例见上面的链接。本机开发服务启动后也可以用 `http://127.0.0.1:8790/s/p_8ceb32cd72?k=BTjtAEPPrixieEhnUt9KVFskPpxPCFj6cewCdlhykh4` 打开同一份示例。
+- 示例数据保存在 `data/projects/p_8ceb32cd72/`（本机与服务器的 `/opt/tushuo/data/` 各一份）；公网版本从服务器读取。
+
+示例图纸是我们自己写的 `demo/tea-bar-sample.dxf`（257 个实体，带图层、块、家具、门、尺寸、轴网）。参考图与短视频也是原创生成的素材：
+
+| 素材 | 用途 |
+|---|---|
+| `demo/counter-moodboard.png` | 吧台水磨石台面颜色 / 材质参考 |
+| `demo/entrance-moodboard.png` | 入口暖木色门头方向参考 |
+| `demo/entrance-light.mp4` | 座位区傍晚灯光感觉的 6 秒动图 |
+
+## 这个程序能做什么
+
+| 你想要的 | 已经实现 |
+|---|---|
+| 上传 CAD / 快速放大缩小 | 上传 DWG、DXF；WebGL 渲染；滚轮缩放；**左键按住空白处拖动平移**；左侧 ＋ / − / 适应全图；手机 / 平板支持单指拖动、双指缩放 |
+| 框选要打印的区域 | 点「框选打印」后拖出矩形；只导出框内区域；**白底 + 保留图层颜色**（深色背景不印出来） |
+| 像白板一样放图片、视频 | 「图片」「视频」「便签」「标记」「圈画」五种批注，钉在 CAD 世界坐标上；缩放 / 平移时跟着图走；可拖动位置、改标题 / 说明 / 卡片大小 / 颜色；视频自动取一帧做封面；也可把图片 / 视频直接拖进图纸 |
+| 圈一块区域并填色 | 侧栏「圈画」→ 选「套索」（自由绕一圈）或「矩形」→ 选四种颜色之一 → 按住鼠标圈出区域，松开即生成半透明色块；右侧可改颜色深浅 5–80%、标题 / 说明、删除；区域以 CAD 世界坐标保存，缩放 / 平移 / 分享 / 刷新 / 打印都对齐；可点色块或编号选中。 |
+| 设计方在线就明白 | 「分享给设计方」生成只读链接；对方不用登录、不用装 CAD；可以看批注、缩放、框选打印，不能改动你的内容；手机打开时地图上显示编号标记，点编号看详情 |
+| 打印出来 | 打印预览可切换「包含批注」；支持浏览器打印…（白底、彩色线）、下载 PDF、保存 PNG；整图按 2400px 长边高清输出，含批注时位置、卡片与屏幕一致 |
+| 不丢工作 | 编辑自动保存（标题、批注、位置、卡片大小 / 颜色、上次视图）；刷新后恢复；历史视图也会恢复 |
+
+### 操作一览（没有 CAD 术语）
+
+1. **上传**：首页把 `.dwg` / `.dxf` 拖进上传框，或点击选择文件。首次打开要加载解析器和字体；本机无头软件渲染下，94KB 示例 DXF 从选文件到可操作约 4.7 秒，2.5MB `canteen.dwg` 约 15.9 秒（DWG 的 WASM 约 7.9 MB，以实际机器/网络为准）。
+2. **看图**：滚轮放大缩小；按住空白处拖动；左侧三个小按钮：放大 / 缩小 / 适应全图。右上「批注 0」打开侧栏。
+3. **贴图 / 圈画**：点侧栏中的「图片 / 视频 / 便签 / 标记」→ 再在图纸上点一下落点。拖入图片 / 视频时会直接放在光标所在位置。要强调一块范围，点「圈画」→ 选套索 / 矩形和颜色 → 按住鼠标圈出来，松开即填色；按 Esc 取消。
+4. **调整**：点图纸上的卡片或编号 → 右侧可以改标题、写给设计方的话、卡片大小、颜色；按住卡片顶部的小把手拖动；「定位到图纸」会把视图移到它身上。
+5. **框选打印**：右上「框选打印」→ 在图纸上拖一个框 → 在预览里切换是否包含批注 → 打印… / 下载 PDF / 保存 PNG。
+6. **分享**：右上「分享给设计方」→ 「复制链接」→ 发给对方。对方看到的是只读页。
+7. **出问题**：如果出现「这张图纸没打开」，先点「重新载入」；还是不行就点「换一张图纸」。密码加密的 DWG、损坏文件或极少数 DWG 实体可能无法解析。
+
+## 本地启动 / 开发
+
+要求 **Node.js ≥ 22**、**pnpm ≥ 10**（本项目固定 `pnpm@10.33.4`）。
+
+```bash
+cd cad-whiteboard
+pnpm install
+pnpm build
+pnpm start
+# 打开 http://127.0.0.1:8790
+```
+
+开发模式（前端 5173 + API 8790，`/api` 自动代理）：
+
+```bash
+pnpm dev
+# http://127.0.0.1:5173
+```
+
+常用环境变量：
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `PORT` | `8790` | 服务端口 |
+| `HOST` | `127.0.0.1` | 监听地址。局域网试用可设 `0.0.0.0`；公网请放在 HTTPS 反向代理后 |
+| `DATA_DIR` | `./data` | 项目 JSON 与素材的持久化目录；备份它即可备份全部项目 |
+| `DIST_DIR` | `./dist` | 前端构建产物目录 |
+| `MAX_UPLOAD_MB` | `300` | 单文件上传上限（图纸 / 图片 / 视频都按此限制） |
+| `VITE_CAD_DATA_BASE_URL` | jsDelivr 上 `mlightcad/cad-data@main` | MLightCAD 的字体 / 资源 baseUrl，构建时生效；国内 / 离线部署请换成有授权的自托管镜像 |
+| `VITE_DEMO_SHARE_PATH` | 页面示例链接，可选 | 首页示例链接路径；不想要示例可留空后重新 `pnpm build` |
+| `CHROME_PATH` | 自动查找 | 仅 E2E 测试用 Chrome 可执行文件路径 |
+
+> `.env` 会被 Vite 读取并在构建时写入前端；改过 `.env` 后要重新 `pnpm build`。
+
+如果要把前端挂在域名子路径（当前公网部署就是 `/tushuo/`），用 `./scripts/build-path.sh /tushuo/` 生成 `dist-path/`；它会把 Vite `base`、API 前缀、worker 路径和示例链接一起改成带前缀的版本。根路径部署照旧用 `pnpm build`。
+
+## 二次开发：站在什么上面
+
+我们没有从零写 CAD 解析或 WebGL 渲染。直接底座是 **[MLightCAD](https://github.com/mlightcad/mlightcad)**（2026-12-19 查询：1,367★，MIT 核心，最近提交 2026-12-18），使用 `@mlightcad/cad-simple-viewer@1.8.6`（MIT）+ 仅 DWG 用的 `@mlightcad/libredwg-converter@3.16.21`（**GPL-3.0**，基于 LibreDWG）。
+
+| 候选 | 许可 / 维护 | 结论 |
+|---|---|---|
+| **mlightcad** | 核心 MIT；DWG 可选 GPL-3.0；1,367★；活跃 | **主底座**。浏览器端 DWG/DXF、图层颜色、文字、WebGL 批量渲染、世界 ↔ 屏幕坐标、`AcTrView2d` 相机事件、按世界包围盒白底导出 PNG 都已具备；本次真实跑通 DXF 与 4 个 DWG |
+| [vagran/dxf-viewer](https://github.com/vagran/dxf-viewer) | MPL-2.0；600★；活跃 | 只支持 DXF，无 DWG；同一份 `block-color.dxf` 的块内图层颜色丢失、文字需自己配字体、无选区打印 API，只能做备选 |
+| [three-dxf](https://github.com/gdsestimating/three-dxf) | MIT；645★；最后发版 2021 | 只是薄渲染封装；无 worker / 坐标 API / 图层切换；不推荐 |
+| [libredwg-web](https://github.com/mlightcad/libredwg-web) | GPL-3.0；92★ | mlightcad 的 DWG 通道底层依赖 |
+
+> 更完整的调研（星标 / 下载量 / 许可证 / API 差异 / 实测耗时 / 证据与链接）在 [`docs/开源选型调研.md`](./docs/开源选型调研.md)。调研在正式工程外做临时验证，正式实现把版本 pin 在 1.8.6 一组（1.8.8 当时也已出，但该组已跑通全部测试，不冒进升级）。
+
+**我们在底座上补的产品层：**
+
+- 用 React + 自绘 UI 替代默认 CAD 工具栏（隐藏命令行、ViewBox、工具条等），让小白看到的是“上传 / 批注 / 打印 / 分享”。
+- 叠加 `BoardOverlay`：批注保存 CAD 世界坐标（`x, y`），用 `worldToScreen` 同步到屏幕；用 `screenToWorld` 落点。左键拖动平移、拖动批注、缩放后，锚点实测误差 < 2.5px。
+- 把 `view.backgroundColor = 0xffffff` 用起来，让 ACI-7 自动反转为深色、彩色图层保留；全程白底显示。
+- 框选屏幕 → 世界矩形（`AcGeBox2d`）→ `AcApRasterImageConvertor('png').captureToDataUrl(box, 2400)` → 自己写的 canvas 合成器把批注也画到白底图上（图片、视频封面、便签、标记都按屏幕同样几何缩放）。
+- 自己处理“程序化 `zoomTo` / `flyTo` 不派发 `viewChanged`”这个坑：在渲染帧里抽样比较相机包围盒，检测到变化才去防抖保存；否则不会误以为交互都触发事件。
+- 自建轻量后端：项目 JSON + 素材落盘、编辑 / 只读双令牌、原子写、项目级写锁、Range 视频流、生产静态 + SPA 回退。没有账号系统，刻意保持单文件部署。
+- 用自定义的 `PrintModal` / `ShareModal` / `HelpModal` 和移动端编号标记，把上游的桌面 CAD 工具感改造成面向设计沟通的消费级界面。
+
+## 测试与验收
+
+前置：`pnpm build` 已成功；E2E 需要本机 Chrome（或 `CHROME_PATH`）。
+
+```bash
+cd cad-whiteboard
+pnpm test:api     # node --test tests/api.test.mjs
+pnpm test:e2e     # 独立随机端口 + 临时 DATA_DIR + 真实 Chrome
+```
+
+**本轮结果（2026-12-19，macOS，Node 22.22.3）：**
+
+- `pnpm test:api`：**17 tests / 17 pass / 0 fail**（约 1.5–1.7s）。覆盖令牌、只读写入拒绝、上传 / 下载字节一致、Range、替换图纸清空批注、非法输入、413、并发写锁、重启持久化、静态 SPA 回退等。
+- `pnpm test:e2e`：**通过**。真实浏览器从首页上传 `demo/tea-bar-sample.dxf`，走通滚轮缩放、左键平移、自动保存视图、添加便签 / 图片 / 视频 / 标记、改大小 / 颜色、拖动锚点并验证屏幕位移、刷新恢复、框选打印、批注开关、下载 PDF / PNG、打印 iframe、改项目名、复制只读链接、只读桌面页（禁止拖动、可取消打印）、390×844 手机只读页（无横向溢出、编号标记、打开详情）。
+- E2E 的本次打印选区：**2400×1435**，含 4 条批注时白像素占比 **80.7%**，关闭批注后 **98.1%**，彩色线条 4 千+ 像素 —— 证明“白底 + 彩线”并验证批注确被合成 / 关闭。
+- 另做过的 DWG 真实冒烟：用上游公开演示 `canteen.dwg`（2.5 MB，AutoCAD 2007/2008/2009 格式）在本应用走通上传 → 白色画布 → 彩色图层 → 添加批注；上游调研另实测了 4 个 DWG（81KB–2.6MB）均可在浏览器打开。**该样例未随项目分发**。
+- 截图证据在 `tests/artifacts/`（由 E2E 自动生成）；示例项目的最终截图在 `demo/`。
+
+更完整的证据与限制见 [`docs/验收记录.md`](./docs/验收记录.md)。
+
+## 已知限制与上线前要决定的事
+
+1. **公网入口已上线 `tushuo.spotlightculture.com`**：腾讯云 DNSPod A 记录 + Caddy 自动 HTTPS 证书已生效，运行在腾讯云服务器 101.43.223.181 / 容器 `tushuo-app`。手机可直接打开并上传；部署、容器、备份与重新发布步骤见 [`docs/公网访问.md`](./docs/公网访问.md)。
+2. **内部访问登录**：生产用 `server/access.json`（`scripts/set-access-password.mjs` 生成，已 gitignore）启用单一内部账号的登录门禁。启用后所有 API 都要带 HttpOnly 会话 Cookie；首页和只读分享链接也会先显示登录页。当前没有个人账号 / 审计 / SSO；多人协作或离职回收建议接企业 SSO。未配置 `server/access.json` 时是无登录的本地开发模式，**上线必须配置**。编辑凭据（`editToken`）仍保存在浏览器 `localStorage`；只读链接仍是 bearer link，要撤销可换 `shareToken`。
+3. **编辑凭据丢失时可恢复**：在 `data/projects/<id>/project.json` 找到 `editToken`，打开 `https://tushuo.spotlightculture.com/p/<id>?k=<editToken>`，成功后会自动写回本机 `localStorage` 并从地址栏清掉 `?k`。带 `?k=` 的编辑链接等同密码，不要外发。
+4. **CAD 只读**，不编辑实体。未接入图层面板（上游有，但不在本次需求内）。DWG 兼容性取决于 LibreDWG，密码 / 损坏文件、部分冷门实体会失败；遇到时另存 DXF 或换图。
+5. **PDF 是栅格 PDF**（把 2400px 白底彩线截图放进 A4）。如果以后要矢量 PDF / CAD 原生打印，可以接 MLightCAD 的 PDF/SVG 插件或另做导出，本轮未接。
+6. **字体外部依赖**：默认从 jsDelivr 的 `mlightcad/cad-data` 按需取字体。国内网络 / 离线部署请设置 `VITE_CAD_DATA_BASE_URL` 指向已获授权的自托管字体；否则个别文字可能慢或回退成缺字。样例图纸用英文标签，不依赖中文字体。
+7. **整体许可是 AGPL-3.0-only**：源码公开在 GitHub；包含 `@flyfish-dev/cad-viewer` 等 AGPL 组件后，本项目整体按 AGPL-3.0-only 提供。内部部署需要登录，但登录用户同样是网络使用者——公开源码仓库即是源码提供渠道。如果以后要闭源分发，需要先替换查看器 / DWG 通道或购买相应授权；见 [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)。
+8. **手机**上为了不让卡片盖满窄屏，地图只显示编号圆点；点编号或「批注 N」在侧栏看完整图片 / 视频 / 说明。桌面 / 平板 ≥ 761px 才直接显示带内容的卡片。屏幕小到 390px 已实测无横向溢出，但 Safari / iOS 未做真机验证；本轮在 Chrome + Playwright 的移动模拟下验证。
+9. **上传与容量**：默认单文件 300 MB；批注最多 500 条；视频浏览器解码取决于设备（MP4/H.264 最稳，WebM、MOV 看系统支持）。超大文件（>10MB）性能未做压力测试。
+10. 打开图纸默认从外部 CDN 取字体；网络不可用时页面仍可看线稿，但个别文字可能缺失。
+11. **大图纸最终方案：flyfish-dev/cad-viewer 矢量渲染（有 AGPL 许可提醒）**。4.59MB 的《总平面26-12-18》原 DWG 有 59,537 个实体（DGX 等高线层 40,814 个）；用 MLightCAD 加载会占约 1.2GB，在 M3 Max 上卡死。现在两个用户项目改用 `总平面26-12-18 · 矢量版.dxf`（由原 DWG 转换出的 27MB DXF），由 `@flyfish-dev/cad-viewer` 0.8.5 的保留式 WebGL 渲染器显示（DWG/DXF 的 Worker 解析、GPU 图元批处理、空间索引 + 视口裁剪）：
+    - 本机 27MB DXF 基准：**4.05 秒**加载，166,583 实体 / **604,939 图元**，WebGL，GPU buffer 14.5MB。公网（asset MIME 改为 text/plain 后可 gzip，3.2MB 传输）首屏约 **10.5 秒**，JS 堆约 0.2–0.4GB，无崩溃。
+    - 放大是**真矢量**，不会像 4200/8400 底图那样发虚；默认视图用专门的“主图框”适配（flyfish 的原始 bounds 包含少数远距离测绘点，直接 auto-fit 会把主图缩成一点）。
+    - 批注交互沿用上一轮：卡片随缩放缩放（总览约 0.45×，缩小到总览以下只显示编号）、整张卡片可拖、点卡片不误触背景、滚轮以指针为中心且更平滑。
+    - 原 DWG 备份在服务器 `/opt/tushuo/backups/`；旧的高清底图 PNG 资产仍在项目里但已不被当前 drawing 引用。`drawing.name` 包含 `矢量版` 或文件大于 4MB 时走 flyfish（主图框适配仅对「矢量版」项目启用；其它大图先用自动适配）；其余图纸（demo 等）仍走原来的 MLightCAD，E2E 回归通过。
+    - ⚠️ **许可证**：`@flyfish-dev/cad-viewer` 为 **AGPL-3.0-only**（`dwf-viewer` 也是 AGPL-3.0-only，`libredwg-web` GPL-3.0，`dxf-parser`/`shx-parser` MIT）。如果这是**闭源商业网络服务**，AGPL §13 会要求向远程用户提供对应源码；不适合直接商业闭源发布（除非开源合规或取得商业授权）。另一个候选 CADCraft 是 MIT OR Apache-2.0（acadrust MPL-2.0），但它是早期完整 Rust CAD 应用、不是可嵌入的 JS 查看组件，本轮未接入。完整对比见 [`docs/矢量查看器选型与许可证.md`](./docs/矢量查看器选型与许可证.md)、实施记录见 [`docs/验收记录.md`](./docs/验收记录.md) §11。
+
+## 目录结构
+
+```
+cad-whiteboard/
+  src/                      React 前端
+    cad/engine.ts           MLightCAD 启动 / 打开 / 视图 / 白底裁剪
+    cad/flyfishEngine.ts    大图纸的 flyfish WebGL 矢量查看适配器
+    cad/RegionDrawLayer.tsx 圈画区域：套索 / 矩形 + 颜色 + 实时预览
+    cad/BoardOverlay.tsx    世界坐标锚定的图片 / 视频 / 便签 / 标记
+    components/             Home、Workspace、PrintSelection、Modals…
+    print.ts                白底彩线 + 批注合成、下载 / 打印
+    api.ts / types.ts       前端 API、数据结构和令牌
+  public/wasm/              flyfish 的 DWG worker / LibreDWG WASM（大图专用）
+  server/index.mjs           Node + Express API、落盘、令牌、静态服务
+  tests/api.test.mjs        API 测试（node:test）
+  tests/e2e.mjs             浏览器端到端测试
+  demo/                     原创示例图纸、参考图、短视频、示例截图与只读分享信息
+  dist/                     根路径构建（当前服务器使用的就是它）
+  dist-path/                可选：/tushuo/ 子路径构建（由 build-path.sh 重建；当前线上未使用）
+  docs/                     开源选型调研、验收记录、公网访问与上线部署
+  scripts/make-sample-drawing.py   重新生成示例 DXF（需 ezdxf）
+  scripts/make-demo-assets.mjs     重新生成示例参考图（需 Chrome）
+  data/                     运行时数据（被 .gitignore 忽略；交付目录中带有示例项目）
+  .env                      示例链接和字体 URL 的可选配置
+```
+
+重新生成示例 DXF（可选）：
+
+```bash
+python3 -m pip install ezdxf
+python3 scripts/make-sample-drawing.py
+```
+
+## 内部访问登录
+
+生产环境在 `server/access.json` 放访问配置后，所有页面先显示登录页、所有 `/api` 都要带会话 Cookie。生成配置：
+
+```bash
+cd cad-whiteboard
+TUSHUO_ACCESS_PASSWORD='请换成足够长的密码' node scripts/set-access-password.mjs --username tushuo --days 7
+# 部署时把 server/access.json 放到服务器的 /opt/tushuo/server/access.json（不要提交）
+# 然后 docker restart tushuo-app
+```
+
+- 只有一个共享内部账号（用户名 + 密码）；会话 Cookie 为 HttpOnly、SameSite=Lax，HTTPS 下 Secure；默认 7 天。
+- 只读分享链接也要先登录。退出登录在「使用说明」弹窗底部。
+- 没配置 `server/access.json` 时是开发模式（无登录）——**正式上线必须配置**。
+- 若需要个人账号 / 企业 SSO（企微、飞书、OIDC），下一步可接在 `AccessGate` 与服务端会话中间件上。
+
+## 许可
+
+本项目整体按 **AGPL-3.0-only** 提供，完整许可文本见 [`LICENSE`](./LICENSE)。源码公开在 [https://github.com/feng901108/tushuo](https://github.com/feng901108/tushuo)。登录页与「使用说明」里的「查看源代码」链接由构建期环境变量 `VITE_SOURCE_URL` 提供。
+
+上游组件许可与商业授权边界见 [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)、[`docs/矢量查看器选型与许可证.md`](./docs/矢量查看器选型与许可证.md)。二次开发来源与致谢：MLightCAD（MIT）与其 `cad-simple-viewer-example`（MIT，worker 复制方式与创建实例的接线参考了该示例）。
