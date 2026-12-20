@@ -26,10 +26,7 @@ let projectA, projectB
 let clientId = ''
 let clientCookie = ''
 let clientPassword = CLIENT_PASSWORD
-
-function h(extra = {}) {
-  return { ...extra }
-}
+let accessConfigForTests = null
 
 async function jsonFetch(pathname, { cookie, method = 'GET', body, headers = {} } = {}) {
   const response = await fetch(`${origin}${pathname}`, {
@@ -141,6 +138,7 @@ before(async () => {
     sessionSecret: crypto.randomBytes(32).toString('base64url'),
     sessionDays: 7
   }
+  accessConfigForTests = accessConfig
   const app = createApp({
     dataDir,
     accessConfig,
@@ -393,5 +391,26 @@ describe('账号、客户权限与飞书登录', { concurrency: false }, () => {
     assert.equal(response.status, 302)
     assert.equal(response.headers.get('location'), '/admin')
     assert.ok(sessionCookie(response))
+  })
+
+  test('飞书配置文件：camelCase 字段（appId / appSecret / redirectUri / apiBase / tenantKey）可被读取', async () => {
+    const configFile = path.join(tmpDir, 'feishu-camel-case.json')
+    await fsp.writeFile(configFile, JSON.stringify({
+      appId: 'cli_file_config', appSecret: 'file-secret', redirectUri: 'http://localhost/api/auth/feishu/callback',
+      apiBase: mockOrigin, tenantKey: 'tk_test'
+    }), { mode: 0o600 })
+    const previous = process.env.TUSHUO_FEISHU_CONFIG
+    process.env.TUSHUO_FEISHU_CONFIG = configFile
+    const app = createApp({ dataDir: path.join(tmpDir, 'data-file-config'), accessConfig: accessConfigForTests })
+    const srv = app.listen(0, '127.0.0.1')
+    await once(srv, 'listening')
+    try {
+      const status = await fetch(`http://127.0.0.1:${srv.address().port}/api/auth/status`).then((res) => res.json())
+      assert.equal(status.feishuEnabled, true)
+    } finally {
+      await new Promise((resolve) => { srv.closeAllConnections?.(); srv.close(resolve) })
+      if (previous === undefined) delete process.env.TUSHUO_FEISHU_CONFIG
+      else process.env.TUSHUO_FEISHU_CONFIG = previous
+    }
   })
 })
