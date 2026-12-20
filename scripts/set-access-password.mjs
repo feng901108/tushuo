@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Create server/access.json for the internal login gate.
+ * Create server/access.json for the emergency admin login.
  *
  * Usage:
  *   TUSHUO_ACCESS_PASSWORD='choose-a-long-password' node scripts/set-access-password.mjs

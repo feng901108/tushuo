@@ -20,7 +20,8 @@ import {
   X,
   ZoomIn
 } from 'lucide-react'
-import { getAuthStatus, logoutInternal, shareUrl, sourceCodeUrl } from '../api'
+import { logoutAccount, shareUrl, sourceCodeUrl, withBase } from '../api'
+import { useAuth } from '../auth'
 import type { Project } from '../types'
 import type { PrintSession } from '../print'
 
@@ -74,6 +75,7 @@ interface ShareModalProps {
 }
 
 export function ShareModal({ project, onClose, onToast }: ShareModalProps) {
+  const { authEnabled } = useAuth()
   const link = shareUrl(project)
   const [copied, setCopied] = useState(false)
   const inputRef = useRef<HTMLInputElement | null>(null)
@@ -94,12 +96,12 @@ export function ShareModal({ project, onClose, onToast }: ShareModalProps) {
       }
     }
     setCopied(true)
-    onToast('分享链接已复制')
+    onToast(authEnabled ? '项目链接已复制' : '分享链接已复制')
     window.setTimeout(() => setCopied(false), 2200)
   }
 
   return (
-    <Modal title="把这张图发给设计方" eyebrow="只读分享" onClose={onClose} className="share-modal">
+    <Modal title={authEnabled ? '把项目发给客户' : '把这张图发给设计方'} eyebrow={authEnabled ? '项目链接' : '只读分享'} onClose={onClose} className="share-modal">
       <div className="share-art" aria-hidden="true">
         <div className="share-art-paper">
           <span className="share-art-pin">1</span>
@@ -111,10 +113,12 @@ export function ShareModal({ project, onClose, onToast }: ShareModalProps) {
       </div>
 
       <p className="modal-lead">
-        对方打开链接就能看到图纸和你的图片、视频、便签，可以缩放和框选打印，<strong>不能改动你的批注</strong>。
+        {authEnabled
+          ? <>已开通账号的客户登录后，会按管理员分配的权限打开这张图纸；客户可以查看并批注，团队成员可以直接编辑。</>
+          : <>对方打开链接就能看到图纸和你的图片、视频、便签，可以缩放和框选打印，<strong>不能改动你的批注</strong>。</>}
       </p>
 
-      <label className="field-label" htmlFor="share-link">只读链接</label>
+      <label className="field-label" htmlFor="share-link">{authEnabled ? '项目链接' : '只读链接'}</label>
       <div className="share-link-row">
         <div className="share-link-input">
           <Link2 size={16} aria-hidden />
@@ -124,7 +128,7 @@ export function ShareModal({ project, onClose, onToast }: ShareModalProps) {
             readOnly
             value={link}
             onFocus={(event) => event.currentTarget.select()}
-            aria-label="只读分享链接"
+            aria-label={authEnabled ? '项目链接' : '只读分享链接'}
           />
         </div>
         <button type="button" className={`btn primary copy-btn${copied ? ' is-copied' : ''}`} onClick={() => void copyLink()}>
@@ -135,7 +139,7 @@ export function ShareModal({ project, onClose, onToast }: ShareModalProps) {
 
       <div className="share-options">
         <a className="btn secondary" href={link} target="_blank" rel="noreferrer">
-          <ExternalLink size={16} /> 预览只读页
+          <ExternalLink size={16} /> {authEnabled ? '打开项目页' : '预览只读页'}
         </a>
         <button type="button" className="btn ghost" onClick={onClose}>完成</button>
       </div>
@@ -143,7 +147,9 @@ export function ShareModal({ project, onClose, onToast }: ShareModalProps) {
       <div className="modal-note">
         <ShieldCheck size={16} />
         <span>
-          链接相当于查看钥匙，拿到链接的人都能打开；不要把链接发到公开群。
+          {authEnabled
+            ? '访问仍以登录账号和项目分配为准。给还没有账号的客户，请先在「管理后台 → 客户账号」里开通并分配本项目。'
+            : '链接相当于查看钥匙，拿到链接的人都能打开；不要把链接发到公开群。'}
           {window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
             ? ' 当前是本地地址，部署到公网后这里会自动变成公网链接。'
             : ''}
@@ -154,19 +160,14 @@ export function ShareModal({ project, onClose, onToast }: ShareModalProps) {
 }
 
 export function HelpModal({ onClose }: { onClose: () => void }) {
-  const [authEnabled, setAuthEnabled] = useState(false)
+  const { authEnabled, account } = useAuth()
   const [loggingOut, setLoggingOut] = useState(false)
   const sourceUrl = sourceCodeUrl()
-  useEffect(() => {
-    let active = true
-    getAuthStatus().then((status) => { if (active) setAuthEnabled(status.authEnabled) }).catch(() => {})
-    return () => { active = false }
-  }, [])
   const logout = async () => {
     if (loggingOut) return
     setLoggingOut(true)
-    try { await logoutInternal() } catch { /* reload will show the real state */ }
-    window.location.reload()
+    try { await logoutAccount() } catch { /* navigation will show the real state */ }
+    window.location.assign(withBase('/'))
   }
   return (
     <Modal title="第一次用？看这四步" eyebrow="使用说明" onClose={onClose} className="help-modal">
@@ -195,8 +196,12 @@ export function HelpModal({ onClose }: { onClose: () => void }) {
         <div className="help-item">
           <span className="help-icon"><Share2 size={20} /></span>
           <div>
-            <h3>发一条链接给设计方</h3>
-            <p>点「分享给设计方」复制只读链接。对方不用装 CAD，不用注册；能缩放、看批注、框选打印，但不能改内容。</p>
+            <h3>{authEnabled ? '把项目链接发给客户' : '发一条链接给设计方'}</h3>
+            <p>
+              {authEnabled
+                ? '点「分享给设计方」复制项目链接。客户要先在管理后台开账号并分配项目，登录后按权限查看和批注。'
+                : '点「分享给设计方」复制只读链接。对方不用装 CAD，不用注册；能缩放、看批注、框选打印，但不能改内容。'}
+            </p>
           </div>
         </div>
       </div>
@@ -206,6 +211,7 @@ export function HelpModal({ onClose }: { onClose: () => void }) {
       </div>
       {(authEnabled || sourceUrl) ? (
         <div className="help-links">
+          {authEnabled && account ? <span className="help-account">当前账号：{account.displayName}</span> : null}
           {sourceUrl ? (
             <a href={sourceUrl} target="_blank" rel="noreferrer" data-testid="help-source-link">
               源代码（AGPL-3.0） <ExternalLink size={12} />
@@ -213,7 +219,7 @@ export function HelpModal({ onClose }: { onClose: () => void }) {
           ) : null}
           {authEnabled ? (
             <button type="button" className="link-btn" data-testid="logout-button" onClick={logout} disabled={loggingOut}>
-              {loggingOut ? '正在退出…' : '退出内部登录'}
+              {loggingOut ? '正在退出…' : '退出登录'}
             </button>
           ) : null}
         </div>

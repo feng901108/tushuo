@@ -1,18 +1,19 @@
 # 图说 · 设计沟通白板
 
-> 给不会 CAD 的人用的图纸沟通网页：上传 DWG / DXF → 像看地图一样缩放 → 在图纸上贴图片、视频和便签，告诉设计方“这块我们要什么” → 框一块区域，打印白底彩线的确认图 → 发一条只读链接让对方在线看明白。
+> 给不会 CAD 的人用的图纸沟通网页：上传 DWG / DXF → 像看地图一样缩放 → 在图纸上贴图片、视频和便签，告诉设计方“这块我们要什么” → 框一块区域，打印白底彩线的确认图 → 发项目链接给团队或客户在线看明白。
 
 ![图说工作台](./demo/screenshot-workspace.png)
 
 [工作台大图](./demo/screenshot-workspace.png) · [批注清单](./demo/screenshot-panel.png) · [编辑批注](./demo/screenshot-detail.png)
 
-## 现在就能打开（内部访问需登录 · 源码 AGPL-3.0 公开）
+## 现在就能打开（飞书 / 客户账号登录 · 源码 AGPL-3.0 公开）
 
-**正式入口就是 `tushuo.spotlightculture.com`（打开后先登录内部账号）：**
+**正式入口就是 `tushuo.spotlightculture.com`（内部团队用飞书登录，合作方用管理员创建的客户账号登录）：**
 
 - **工作台**：https://tushuo.spotlightculture.com/
-- **示例只读页**（需先登录）：https://tushuo.spotlightculture.com/s/p_8ceb32cd72?k=BTjtAEPPrixieEhnUt9KVFskPpxPCFj6cewCdlhykh4
+- **示例项目**（需先登录，客户账号需管理员分配）：https://tushuo.spotlightculture.com/s/p_8ceb32cd72?k=BTjtAEPPrixieEhnUt9KVFskPpxPCFj6cewCdlhykh4
 - **源代码**：公开在 [https://github.com/feng901108/tushuo](https://github.com/feng901108/tushuo)（AGPL-3.0-only）；登录页 / 帮助里也有「查看源代码」。
+- **账号功能截图**：[登录页](./demo/screenshot-accounts-login.png) · [管理后台](./demo/screenshot-accounts-admin.png) · [客户首页](./demo/screenshot-accounts-client-home.png) · [客户批注](./demo/screenshot-accounts-client-board.png) · [团队成员](./demo/screenshot-accounts-team.png)
 - 手机 / 平板直接点上面链接即可；首页上传框下面也有「没带图纸？先看一个成品示例」。
 - DNS：`tushuo.spotlightculture.com` → A `101.43.223.181`（2026-12-19 通过腾讯云 DNSPod API 添加）；HTTPS 证书由 Caddy 自动向 Let's Encrypt 申请，自动续期。
 - 服务器：腾讯云 101.43.223.181；容器 `tushuo-app`；部署与重新发布见 [`docs/公网访问.md`](./docs/公网访问.md)。
@@ -41,7 +42,7 @@
 | 框选要打印的区域 | 点「框选打印」后拖出矩形；只导出框内区域；**白底 + 保留图层颜色**（深色背景不印出来） |
 | 像白板一样放图片、视频 | 「图片」「视频」「便签」「标记」「圈画」五种批注，钉在 CAD 世界坐标上；缩放 / 平移时跟着图走；可拖动位置、改标题 / 说明 / 卡片大小 / 颜色；视频自动取一帧做封面；也可把图片 / 视频直接拖进图纸 |
 | 圈一块区域并填色 | 侧栏「圈画」→ 选「套索」（自由绕一圈）或「矩形」→ 选四种颜色之一 → 按住鼠标圈出区域，松开即生成半透明色块；右侧可改颜色深浅 5–80%、标题 / 说明、删除；区域以 CAD 世界坐标保存，缩放 / 平移 / 分享 / 刷新 / 打印都对齐；可点色块或编号选中。 |
-| 设计方在线就明白 | 「分享给设计方」生成只读链接；对方不用登录、不用装 CAD；可以看批注、缩放、框选打印，不能改动你的内容；手机打开时地图上显示编号标记，点编号看详情 |
+| 设计方在线就明白 | 「分享给设计方」复制项目链接；团队通过飞书登录后可编辑全部项目；合作方用管理员创建的客户账号登录，只能看到分配给自己的项目，可以查看并批注，不能换图纸或进后台；手机打开时地图上显示编号标记，点编号看详情 |
 | 打印出来 | 打印预览可切换「包含批注」；支持浏览器打印…（白底、彩色线）、下载 PDF、保存 PNG；整图按 2400px 长边高清输出，含批注时位置、卡片与屏幕一致 |
 | 不丢工作 | 编辑自动保存（标题、批注、位置、卡片大小 / 颜色、上次视图）；刷新后恢复；历史视图也会恢复 |
 
@@ -52,7 +53,7 @@
 3. **贴图 / 圈画**：点侧栏中的「图片 / 视频 / 便签 / 标记」→ 再在图纸上点一下落点。拖入图片 / 视频时会直接放在光标所在位置。要强调一块范围，点「圈画」→ 选套索 / 矩形和颜色 → 按住鼠标圈出来，松开即填色；按 Esc 取消。
 4. **调整**：点图纸上的卡片或编号 → 右侧可以改标题、写给设计方的话、卡片大小、颜色；按住卡片顶部的小把手拖动；「定位到图纸」会把视图移到它身上。
 5. **框选打印**：右上「框选打印」→ 在图纸上拖一个框 → 在预览里切换是否包含批注 → 打印… / 下载 PDF / 保存 PNG。
-6. **分享**：右上「分享给设计方」→ 「复制链接」→ 发给对方。对方看到的是只读页。
+6. **分享**：团队在右上「分享给设计方」→ 「复制链接」；客户需先用管理员开通的账号登录（项目要分配给他），登录后可以查看并批注。团队成员登录后可见全部项目。
 7. **出问题**：如果出现「这张图纸没打开」，先点「重新载入」；还是不行就点「换一张图纸」。密码加密的 DWG、损坏文件或极少数 DWG 实体可能无法解析。
 
 ## 本地启动 / 开发
@@ -89,7 +90,7 @@ pnpm dev
 
 > `.env` 会被 Vite 读取并在构建时写入前端；改过 `.env` 后要重新 `pnpm build`。
 
-如果要把前端挂在域名子路径（当前公网部署就是 `/tushuo/`），用 `./scripts/build-path.sh /tushuo/` 生成 `dist-path/`；它会把 Vite `base`、API 前缀、worker 路径和示例链接一起改成带前缀的版本。根路径部署照旧用 `pnpm build`。
+如果要把前端挂在域名子路径（早期过渡部署曾用过 `/tushuo/`，现公网走根路径），用 `./scripts/build-path.sh /tushuo/` 生成 `dist-path/`；它会把 Vite `base`、API 前缀、worker 路径和示例链接一起改成带前缀的版本。根路径部署照旧用 `pnpm build`。
 
 ## 二次开发：站在什么上面
 
@@ -111,7 +112,7 @@ pnpm dev
 - 把 `view.backgroundColor = 0xffffff` 用起来，让 ACI-7 自动反转为深色、彩色图层保留；全程白底显示。
 - 框选屏幕 → 世界矩形（`AcGeBox2d`）→ `AcApRasterImageConvertor('png').captureToDataUrl(box, 2400)` → 自己写的 canvas 合成器把批注也画到白底图上（图片、视频封面、便签、标记都按屏幕同样几何缩放）。
 - 自己处理“程序化 `zoomTo` / `flyTo` 不派发 `viewChanged`”这个坑：在渲染帧里抽样比较相机包围盒，检测到变化才去防抖保存；否则不会误以为交互都触发事件。
-- 自建轻量后端：项目 JSON + 素材落盘、编辑 / 只读双令牌、原子写、项目级写锁、Range 视频流、生产静态 + SPA 回退。没有账号系统，刻意保持单文件部署。
+- 自建轻量后端：项目 JSON + 素材落盘、原子写、项目级写锁、Range 视频流、生产静态 + SPA 回退。已有账号体系：内部团队走飞书登录、客户用管理员从 `/admin` 开的账号登录；客户账号只能访问被分配的项目并批注。开发模式仍保留原来的编辑 / 只读双令牌。
 - 用自定义的 `PrintModal` / `ShareModal` / `HelpModal` 和移动端编号标记，把上游的桌面 CAD 工具感改造成面向设计沟通的消费级界面。
 
 ## 测试与验收
@@ -120,14 +121,15 @@ pnpm dev
 
 ```bash
 cd cad-whiteboard
-pnpm test:api     # node --test tests/api.test.mjs
-pnpm test:e2e     # 独立随机端口 + 临时 DATA_DIR + 真实 Chrome
+pnpm test:api     # node --test tests/api.test.mjs tests/accounts.test.mjs
+pnpm test:e2e     # 原有核心流程 + 账号体系（独立临时 DATA_DIR + 真实 Chrome）
 ```
 
-**本轮结果（2026-12-19，macOS，Node 22.22.3）：**
+**本轮结果（2026-12-20，macOS，Node 22.22.3）：**
 
-- `pnpm test:api`：**17 tests / 17 pass / 0 fail**（约 1.5–1.7s）。覆盖令牌、只读写入拒绝、上传 / 下载字节一致、Range、替换图纸清空批注、非法输入、413、并发写锁、重启持久化、静态 SPA 回退等。
-- `pnpm test:e2e`：**通过**。真实浏览器从首页上传 `demo/tea-bar-sample.dxf`，走通滚轮缩放、左键平移、自动保存视图、添加便签 / 图片 / 视频 / 标记、改大小 / 颜色、拖动锚点并验证屏幕位移、刷新恢复、框选打印、批注开关、下载 PDF / PNG、打印 iframe、改项目名、复制只读链接、只读桌面页（禁止拖动、可取消打印）、390×844 手机只读页（无横向溢出、编号标记、打开详情）。
+- `pnpm test:api`：**20 tests / 20 pass / 0 fail**（2026-12-20，`tests/api.test.mjs` + `tests/accounts.test.mjs`）。在原有令牌 / 上传 / Range / 并发 / 持久化覆盖外，新增客户账号创建与分配、客户只可批注、换图纸 / 改标题被拒、停用 / 重置 / 删除后旧会话失效、飞书 OAuth state/nonce 校验、租户限制与管理员授权。
+- `pnpm test:accounts-e2e`：真实浏览器走通登录页 → 管理员应急登录 → 后台新建客户并分配项目 → 客户登录看项目 / 加便签 / 不能进后台 → 飞书 mock OAuth 首次登录成为普通成员 → 管理员在团队成员页设为管理员。截图在 `tests/artifacts/auth-*.png`。
+- `pnpm test:e2e`：**通过**（核心 E2E 走未配置登录的开发模式，仍能回归旧的编辑 / 只读令牌流程）。真实浏览器从首页上传 `demo/tea-bar-sample.dxf`，走通滚轮缩放、左键平移、自动保存视图、添加便签 / 图片 / 视频 / 标记、改大小 / 颜色、拖动锚点并验证屏幕位移、刷新恢复、框选打印、批注开关、下载 PDF / PNG、打印 iframe、改项目名、复制只读链接、只读桌面页（禁止拖动、可取消打印）、390×844 手机只读页（无横向溢出、编号标记、打开详情）。
 - E2E 的本次打印选区：**2400×1435**，含 4 条批注时白像素占比 **80.7%**，关闭批注后 **98.1%**，彩色线条 4 千+ 像素 —— 证明“白底 + 彩线”并验证批注确被合成 / 关闭。
 - 另做过的 DWG 真实冒烟：用上游公开演示 `canteen.dwg`（2.5 MB，AutoCAD 2007/2008/2009 格式）在本应用走通上传 → 白色画布 → 彩色图层 → 添加批注；上游调研另实测了 4 个 DWG（81KB–2.6MB）均可在浏览器打开。**该样例未随项目分发**。
 - 截图证据在 `tests/artifacts/`（由 E2E 自动生成）；示例项目的最终截图在 `demo/`。
@@ -137,8 +139,8 @@ pnpm test:e2e     # 独立随机端口 + 临时 DATA_DIR + 真实 Chrome
 ## 已知限制与上线前要决定的事
 
 1. **公网入口已上线 `tushuo.spotlightculture.com`**：腾讯云 DNSPod A 记录 + Caddy 自动 HTTPS 证书已生效，运行在腾讯云服务器 101.43.223.181 / 容器 `tushuo-app`。手机可直接打开并上传；部署、容器、备份与重新发布步骤见 [`docs/公网访问.md`](./docs/公网访问.md)。
-2. **内部访问登录**：生产用 `server/access.json`（`scripts/set-access-password.mjs` 生成，已 gitignore）启用单一内部账号的登录门禁。启用后所有 API 都要带 HttpOnly 会话 Cookie；首页和只读分享链接也会先显示登录页。当前没有个人账号 / 审计 / SSO；多人协作或离职回收建议接企业 SSO。未配置 `server/access.json` 时是无登录的本地开发模式，**上线必须配置**。编辑凭据（`editToken`）仍保存在浏览器 `localStorage`；只读链接仍是 bearer link，要撤销可换 `shareToken`。
-3. **编辑凭据丢失时可恢复**：在 `data/projects/<id>/project.json` 找到 `editToken`，打开 `https://tushuo.spotlightculture.com/p/<id>?k=<editToken>`，成功后会自动写回本机 `localStorage` 并从地址栏清掉 `?k`。带 `?k=` 的编辑链接等同密码，不要外发。
+2. **账号与登录**：内部团队用飞书登录（复用现有中台 / 官网导航的飞书应用）；管理员在 `/admin` 给合作方开客户账号并分配项目。客户登录后只能看到分配的项目，可查看并批注（便签 / 图片 / 视频 / 圈画），不能新建项目、改项目名、换图纸或进后台。旧 `server/access.json` 保留为「管理员应急入口」；`data/accounts.json`（0600）保存团队、客户和分配关系。未配置 `server/access.json` 时是开发模式（无登录、延续旧令牌）。账号模式里会话 Cookie 为 HttpOnly / SameSite=Lax / HTTPS Secure，默认 14 天；停用、重置密码、删除账号会让旧会话立即失效。详见 [`docs/账号与权限.md`](./docs/账号与权限.md)。
+3. **编辑凭据丢失时可恢复**：账号模式下团队登录后可直接在「全部项目」里打开；开发模式 / 旧书签可在 `data/projects/<id>/project.json` 找到 `editToken`，打开 `https://tushuo.spotlightculture.com/p/<id>?k=<editToken>`。账号模式下 API 不再用项目令牌授权，令牌只保留开发模式和兼容用途；`shareToken` 也不再独立授予只读权限。
 4. **CAD 只读**，不编辑实体。未接入图层面板（上游有，但不在本次需求内）。DWG 兼容性取决于 LibreDWG，密码 / 损坏文件、部分冷门实体会失败；遇到时另存 DXF 或换图。
 5. **PDF 是栅格 PDF**（把 2400px 白底彩线截图放进 A4）。如果以后要矢量 PDF / CAD 原生打印，可以接 MLightCAD 的 PDF/SVG 插件或另做导出，本轮未接。
 6. **字体外部依赖**：默认从 jsDelivr 的 `mlightcad/cad-data` 按需取字体。国内网络 / 离线部署请设置 `VITE_CAD_DATA_BASE_URL` 指向已获授权的自托管字体；否则个别文字可能慢或回退成缺字。样例图纸用英文标签，不依赖中文字体。
@@ -166,8 +168,12 @@ cad-whiteboard/
     print.ts                白底彩线 + 批注合成、下载 / 打印
     api.ts / types.ts       前端 API、数据结构和令牌
   public/wasm/              flyfish 的 DWG worker / LibreDWG WASM（大图专用）
-  server/index.mjs           Node + Express API、落盘、令牌、静态服务
+  server/index.mjs           Node + Express API、账号 / 飞书 OAuth、落盘、静态服务
+  src/auth.tsx              登录态 Context（authEnabled / account / feishuEnabled）
+  src/components/AdminPage.tsx  管理员后台：客户开号、分配项目、团队成员角色
   tests/api.test.mjs        API 测试（node:test）
+  tests/accounts.test.mjs   账号 / 客户权限 / 飞书 OAuth API 测试
+  tests/accounts-e2e.mjs    账号体系浏览器测试（mock 飞书 OAuth）
   tests/e2e.mjs             浏览器端到端测试
   demo/                     原创示例图纸、参考图、短视频、示例截图与只读分享信息
   dist/                     根路径构建（当前服务器使用的就是它）
@@ -186,21 +192,24 @@ python3 -m pip install ezdxf
 python3 scripts/make-sample-drawing.py
 ```
 
-## 内部访问登录
+## 登录与客户账号
 
-生产环境在 `server/access.json` 放访问配置后，所有页面先显示登录页、所有 `/api` 都要带会话 Cookie。生成配置：
+生产环境有两类正常登录方式和一个人工应急入口：
+
+- **内部团队 · 飞书登录**：复用现在中台 / 官网导航的飞书应用 `cli_aaa7d51466781cbb`。需要飞书开放平台「安全设置 → 重定向 URL」里有 `https://tushuo.spotlightculture.com/api/auth/feishu/callback`。配置放在 `server/feishu.json`（0600，不入库）：`appId` / `appSecret` / `redirectUri` / `apiBase` / 可选 `tenantKey`。团队首次飞书登录会自动建立 `member` 账号、看到全部项目；由管理员在「团队成员」里设为 `admin` 后才能进客户管理后台。
+- **合作方 · 客户账号**：管理员用管理员登录 → 首页「管理后台」→「新建客户账号」→ 填客户名称、登录名、可选初始密码并勾选可访问项目。客户用登录名 + 密码登录，只看到分配项目，可以查看和批注，不能换图纸 / 改项目名 / 进后台。可停用、重置密码、重新分配、删除。
+- **管理员应急入口**：旧 `server/access.json`（`scripts/set-access-password.mjs` 生成，已 gitignore）不再是唯一门禁，而是登录页底部的「管理员应急入口」。首次配置后，建议管理员先用它登录，再把飞书同事设为管理员。生成 / 重置：
 
 ```bash
 cd cad-whiteboard
-TUSHUO_ACCESS_PASSWORD='请换成足够长的密码' node scripts/set-access-password.mjs --username tushuo --days 7
-# 部署时把 server/access.json 放到服务器的 /opt/tushuo/server/access.json（不要提交）
-# 然后 docker restart tushuo-app
+TUSHUO_ACCESS_PASSWORD='请换成足够长的密码' node scripts/set-access-password.mjs --username tushuo --days 14
+# 部署时放到服务器的 /opt/tushuo/server/access.json（0600），然后 docker restart tushuo-app
 ```
 
-- 只有一个共享内部账号（用户名 + 密码）；会话 Cookie 为 HttpOnly、SameSite=Lax，HTTPS 下 Secure；默认 7 天。
-- 只读分享链接也要先登录。退出登录在「使用说明」弹窗底部。
-- 没配置 `server/access.json` 时是开发模式（无登录）——**正式上线必须配置**。
-- 若需要个人账号 / 企业 SSO（企微、飞书、OIDC），下一步可接在 `AccessGate` 与服务端会话中间件上。
+- `data/accounts.json`（0600）在启用账号系统后自动创建，保存团队账号、客户账号、密码哈希、项目分配与 `sessionVersion`，随后跟着 `data/` 一起备份。不要提交或公开。
+- 未配置 `server/access.json`、账号文件也不存在时是本地开发模式：不需要登录，继续使用旧编辑 / 只读令牌，方便原有 E2E。**正式上线必须配置**。
+- 账号模式：除 `/api/health` 和 `/api/auth/*` 外，`/api` 全部要求 HttpOnly 会话 Cookie（SameSite=Lax，HTTPS 下 Secure）。飞书 OAuth 使用一次性 HMAC state + nonce Cookie，10 分钟有效。
+- 详细权限矩阵、接口与运维说明见 [`docs/账号与权限.md`](./docs/账号与权限.md)。
 
 ## 许可
 

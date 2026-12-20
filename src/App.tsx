@@ -3,7 +3,9 @@ import { AlertCircle, ArrowLeft, LoaderCircle } from 'lucide-react'
 import HomePage from './components/HomePage'
 import type { UploadUiState } from './components/HomePage'
 import Workspace from './components/Workspace'
+import AdminPage from './components/AdminPage'
 import { BrandMark, Wordmark } from './components/Logo'
+import { useAuth } from './auth'
 import {
   createProject,
   deriveProjectTitle,
@@ -28,6 +30,8 @@ interface GateState {
 
 function ProjectGate({ route }: { route: RouteInfo }) {
   const [state, setState] = useState<GateState>({ status: 'loading' })
+  const { authEnabled, account } = useAuth()
+  const signedIn = authEnabled && !!account
 
   useEffect(() => {
     let cancelled = false
@@ -39,14 +43,14 @@ function ProjectGate({ route }: { route: RouteInfo }) {
       if (route.kind === 'share') {
         key = route.key ?? ''
         fallbackRole = 'view'
-        if (!key) {
+        if (!key && !signedIn) {
           if (!cancelled) setState({ status: 'error', error: '这个分享链接不完整：缺少查看钥匙。' })
           return
         }
       } else {
         const local = getLocalProject(route.id)
         key = route.key || local?.editToken || ''
-        if (!key) {
+        if (!key && !signedIn) {
           if (!cancelled) {
             setState({
               status: 'error',
@@ -66,12 +70,14 @@ function ProjectGate({ route }: { route: RouteInfo }) {
         // A one-time owner recovery link (…/p/<id>?k=<editToken>) stores the
         // edit credential on this device and removes it from the address bar.
         if (route.kind === 'owner' && route.key) {
-          rememberLocalProject({
-            id: project.id,
-            editToken: key,
-            title: project.title,
-            createdAt: project.createdAt
-          })
+          if (!authEnabled) {
+            rememberLocalProject({
+              id: project.id,
+              editToken: key,
+              title: project.title,
+              createdAt: project.createdAt
+            })
+          }
           window.history.replaceState({}, '', withBase(`/p/${project.id}`))
         }
         setState({ status: 'ready', project, key })
@@ -83,7 +89,7 @@ function ProjectGate({ route }: { route: RouteInfo }) {
     return () => {
       cancelled = true
     }
-  }, [route.kind, route.id, route.key])
+  }, [route.kind, route.id, route.key, authEnabled, signedIn])
 
   if (state.status === 'loading') {
     return (
@@ -96,7 +102,7 @@ function ProjectGate({ route }: { route: RouteInfo }) {
     )
   }
 
-  if (state.status === 'error' || !state.project || !state.key) {
+  if (state.status === 'error' || !state.project || (!state.key && !signedIn)) {
     return (
       <div className="gate-screen is-error">
         <span className="gate-icon"><AlertCircle size={28} /></span>
@@ -112,7 +118,7 @@ function ProjectGate({ route }: { route: RouteInfo }) {
     <Workspace
       key={state.project.id}
       initialProject={state.project}
-      accessKey={state.key}
+      accessKey={state.key ?? ''}
       role={state.project.role}
     />
   )
@@ -172,5 +178,6 @@ export default function App() {
     )
   }
 
+  if (route.kind === 'admin') return <AdminPage />
   return <ProjectGate route={route} />
 }

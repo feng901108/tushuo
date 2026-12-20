@@ -41,27 +41,35 @@ const asyncHandler = (fn) => (req, res, next) => Promise.resolve(fn(req, res, ne
 const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value)
 
 
-/* --------------------------- 内部访问登录（可选） --------------------------- */
-// 配置由 scripts/set-access-password.mjs 生成到 server/access.json（不入库）。
-// 也可以用 TUSHUO_ACCESS_CONFIG 指定另一个 JSON 文件。没有配置时保持本地开发的无登录模式。
+/* ---------------------- 账号、飞书登录与会话（可选） ---------------------- */
+// 账号数据放在 dataDir/accounts.json（运行时可写、已 gitignore），
+// 旧 server/access.json 继续作为唯一的“管理员应急入口”密码配置。
+// 两个文件都不存在时为本地开发模式（无登录，兼容旧的令牌式访问）。
 const AUTH_COOKIE_NAME = 'tushuo_session'
+const FEISHU_STATE_COOKIE = 'tushuo_feishu_state'
+const FEISHU_STATE_PATH = '/api/auth/feishu'
+const FEISHU_STATE_TTL_MS = 10 * 60 * 1000
+const LEGACY_ADMIN_ID = 'legacy_admin'
+const ACCOUNT_ID_RE = /^u_[a-f0-9]{12}$/
+const USERNAME_RE = /^[\p{L}\p{N}][\p{L}\p{N}._@-]{2,39}$/u
 const AUTH_FAILURE_WINDOW_MS = 10 * 60 * 1000
 const AUTH_MAX_FAILURES = 10
+const PASSWORD_MIN = 10
 
 function loadAccessConfig() {
   const file = process.env.TUSHUO_ACCESS_CONFIG || path.join(HERE, 'access.json')
+  if (!fs.existsSync(file)) return null
+  let raw
   try {
-    const raw = JSON.parse(fs.readFileSync(file, 'utf8'))
-    if (!isObject(raw) || typeof raw.username !== 'string' || typeof raw.passwordHash !== 'string' ||
-        typeof raw.sessionSecret !== 'string' || raw.sessionSecret.length < 16) {
-      console.warn(`[tushuo] 访问配置文件格式不正确：${file}`)
-      return null
-    }
-    return raw
+    raw = JSON.parse(fs.readFileSync(file, 'utf8'))
   } catch (error) {
-    if (error.code !== 'ENOENT') console.warn(`[tushuo] 无法读取访问配置：${error.message}`)
-    return null
+    throw new Error(`无法读取访问配置 ${file}：${error.message}`)
   }
+  if (!isObject(raw) || typeof raw.username !== 'string' || typeof raw.passwordHash !== 'string' ||
+      typeof raw.sessionSecret !== 'string' || raw.sessionSecret.length < 16) {
+    throw new Error(`访问配置文件格式不正确：${file}`)
+  }
+  return raw
 }
 
 function verifyAccessPassword(password, passwordHash) {
@@ -76,12 +84,77 @@ function verifyAccessPassword(password, passwordHash) {
   }
 }
 
-function sessionTokenFor(config) {
-  const days = Number.isFinite(config.sessionDays) && config.sessionDays > 0 ? config.sessionDays : 7
-  const expires = Date.now() + days * 86400 * 1000
-  const signature = crypto.createHmac('sha256', config.sessionSecret)
-    .update(`tushuo-session-v1:${expires}`).digest('base64url')
-  return `${expires}.${signature}`
+function hashAccessPassword(password) {
+  const salt = crypto.randomBytes(16)
+  const hash = crypto.scryptSync(String(password), salt, 64)
+  return `scrypt$${salt.toString('hex')}$${hash.toString('hex')}`
+}
+
+function newClientPassword() {
+  // 避免 0/O、1/l 一类容易抄错的字符。
+  const alphabet = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+  const bytes = crypto.randomBytes(14)
+  let out = ''
+  for (let index = 0; index < bytes.length; index += 1) out += alphabet[bytes[index] % alphabet.length]
+  return `${out.slice(0, 4)}-${out.slice(4, 8)}-${out.slice(8, 12)}-${out.slice(12)}`
+}
+
+function readAccountsStore(file) {
+  if (!fs.existsSync(file)) return null
+  let raw
+  try {
+    raw = JSON.parse(fs.readFileSync(file, 'utf8'))
+  } catch (error) {
+    throw new Error(`无法读取账号文件 ${file}：${error.message}`)
+  }
+  if (!isObject(raw) || (raw.version !== undefined && raw.version !== 1) || !Array.isArray(raw.accounts)) {
+    throw new Error(`账号文件格式不正确：${file}`)
+  }
+  for (const account of raw.accounts) {
+    if (!isObject(account) || typeof account.id !== 'string' || !ACCOUNT_ID_RE.test(account.id) ||
+        (account.kind !== 'team' && account.kind !== 'client')) {
+      throw new Error(`账号文件中存在无效账号：${file}`)
+    }
+  }
+  raw.version = 1
+  if (typeof raw.sessionSecret !== 'string' || raw.sessionSecret.length < 16) {
+    raw.sessionSecret = crypto.randomBytes(32).toString('base64url')
+  }
+  const days = Number(raw.sessionDays)
+  raw.sessionDays = Number.isFinite(days) && days > 0 && days <= 365 ? days : 14
+  return raw
+}
+
+function writeAccountsStore(file, store) {
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`
+  fs.writeFileSync(tmp, `${JSON.stringify(store, null, 2)}\n`, { mode: 0o600 })
+  fs.renameSync(tmp, file)
+  try { fs.chmodSync(file, 0o600) } catch { /* Windows / restricted fs */ }
+}
+
+function publicAuthAccount(account, legacyAdmin = null) {
+  if (!account) return null
+  if (account.id === LEGACY_ADMIN_ID) {
+    return {
+      id: LEGACY_ADMIN_ID, kind: 'legacy', role: 'admin', status: 'active',
+      username: legacyAdmin?.username ?? 'admin', displayName: '管理员（应急）', isLegacy: true
+    }
+  }
+  if (account.kind === 'team') {
+    return {
+      id: account.id, kind: 'team', role: account.role === 'admin' ? 'admin' : 'member',
+      status: account.status, displayName: account.displayName || '团队成员',
+      avatarUrl: account.avatarUrl || null, createdAt: account.createdAt || null,
+      lastLoginAt: account.lastLoginAt || null
+    }
+  }
+  return {
+    id: account.id, kind: 'client', role: 'client', status: account.status,
+    username: account.username, displayName: account.displayName || account.username,
+    organization: account.organization || '', projectIds: Array.isArray(account.projectIds) ? [...account.projectIds] : [],
+    createdAt: account.createdAt || null, updatedAt: account.updatedAt || null, lastLoginAt: account.lastLoginAt || null
+  }
 }
 
 function readCookie(req, name) {
@@ -96,29 +169,96 @@ function readCookie(req, name) {
   return ''
 }
 
-function isAccessAuthenticated(req, config) {
-  const token = readCookie(req, AUTH_COOKIE_NAME)
-  if (!token) return false
-  const parts = token.split('.')
-  if (parts.length !== 2) return false
-  const expires = Number(parts[0])
-  if (!Number.isFinite(expires) || expires <= Date.now()) return false
-  const expected = crypto.createHmac('sha256', config.sessionSecret)
-    .update(`tushuo-session-v1:${expires}`).digest('base64url')
-  const actual = parts[1]
-  if (actual.length !== expected.length) return false
-  return crypto.timingSafeEqual(Buffer.from(actual), Buffer.from(expected))
+function cookieHeader(req, name, value, maxAgeSeconds, cookiePath = '/') {
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim()
+  const secure = req.secure || forwardedProto === 'https'
+  return `${name}=${encodeURIComponent(value)}; Path=${cookiePath}; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure ? '; Secure' : ''}`
 }
 
 function accessCookie(req, value, maxAgeSeconds) {
-  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim()
-  const secure = req.secure || forwardedProto === 'https'
-  return `${AUTH_COOKIE_NAME}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure ? '; Secure' : ''}`
+  return cookieHeader(req, AUTH_COOKIE_NAME, value, maxAgeSeconds)
+}
+
+function appendSetCookie(res, cookie) {
+  const previous = res.getHeader('Set-Cookie')
+  const list = Array.isArray(previous) ? previous : previous ? [String(previous)] : []
+  list.push(cookie)
+  res.setHeader('Set-Cookie', list)
+}
+
+function feishuStateCookie(req, value, maxAgeSeconds) {
+  return cookieHeader(req, FEISHU_STATE_COOKIE, value, maxAgeSeconds, FEISHU_STATE_PATH)
 }
 
 function accessClientKey(req) {
   const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()
   return forwarded || req.socket?.remoteAddress || 'unknown'
+}
+
+function hmacBase64(secret, value) {
+  return crypto.createHmac('sha256', secret).update(value).digest('base64url')
+}
+
+function sessionTokenFor(secret, accountId, sessionVersion, days) {
+  const expires = Date.now() + days * 86400 * 1000
+  const payload = Buffer.from(JSON.stringify({
+    v: 2, uid: accountId, sv: Number.isInteger(sessionVersion) ? sessionVersion : 0, exp: expires
+  }), 'utf8').toString('base64url')
+  return `${payload}.${hmacBase64(secret, `tushuo-session-v2:${payload}`)}`
+}
+
+function readSessionToken(token, secret) {
+  if (!token) return null
+  const parts = token.split('.')
+  if (parts.length !== 2) return null
+  const [payload, signature] = parts
+  const expected = hmacBase64(secret, `tushuo-session-v2:${payload}`)
+  if (!tokenMatches(signature, expected)) return null
+  let parsed
+  try { parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) } catch { return null }
+  if (!isObject(parsed) || parsed.v !== 2 || typeof parsed.uid !== 'string' ||
+      !Number.isFinite(parsed.exp) || parsed.exp <= Date.now() || !Number.isInteger(parsed.sv)) return null
+  return parsed
+}
+
+function loadFeishuConfig() {
+  const file = process.env.TUSHUO_FEISHU_CONFIG || path.join(HERE, 'feishu.json')
+  let fromFile = {}
+  if (fs.existsSync(file)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+      if (!isObject(parsed)) throw new Error('不是 JSON 对象')
+      fromFile = parsed
+    } catch (error) {
+      console.warn(`[tushuo] 飞书登录配置无法读取：${error.message}`)
+      return null
+    }
+  }
+  const pick = (key) => {
+    const env = process.env[`TUSHUO_FEISHU_${key}`] ?? process.env[`NAV_FEISHU_${key}`]
+    const camel = key.toLowerCase().replace(/_([a-z])/g, (_match, char) => char.toUpperCase())
+    return String(env || fromFile[key] || fromFile[camel] || '').trim()
+  }
+  const appId = pick('APP_ID'), appSecret = pick('APP_SECRET'), redirectUri = pick('REDIRECT_URI')
+  if (!appId || !appSecret || !redirectUri) return null
+  try {
+    const parsed = new URL(redirectUri)
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null
+  } catch {
+    return null
+  }
+  const host = pick('HOST').toLowerCase()
+  const apiBase = (pick('API_BASE') || (host === 'lark' ? 'https://open.larksuite.com' : 'https://open.feishu.cn')).replace(/\/+$/, '')
+  return { appId, appSecret, redirectUri, apiBase, tenantKey: pick('TENANT_KEY') }
+}
+
+function sanitizeNextPath(raw) {
+  if (typeof raw !== 'string') return '/'
+  const value = raw.trim()
+  if (!value || !value.startsWith('/') || value.startsWith('//') || value.startsWith('/\\')) return '/'
+  if (value.length > 1024 || /[\u0000-\u001f\u007f]/.test(value)) return '/'
+  if (value.startsWith('/api/')) return '/'
+  return value
 }
 
 /** 令牌比较：先各自做 SHA-256 再做 timingSafeEqual，避免长度不同时泄露信息。 */
@@ -291,7 +431,6 @@ function touch(project) {
 
 export function createApp(options = {}) {
   const accessConfig = options.accessConfig !== undefined ? options.accessConfig : loadAccessConfig()
-  const accessEnabled = !!accessConfig
   const accessFailures = new Map()
   const envMb = Number(process.env.MAX_UPLOAD_MB)
   const requestedBytes = options.maxUploadBytes ?? (Number.isFinite(envMb) && envMb > 0 ? envMb : DEFAULT_MAX_UPLOAD_MB) * 1024 * 1024
@@ -304,6 +443,38 @@ export function createApp(options = {}) {
   const projectsDir = path.join(dataRoot, 'projects'), tmpDir = path.join(dataRoot, 'tmp')
   fs.mkdirSync(projectsDir, { recursive: true })
   fs.mkdirSync(tmpDir, { recursive: true })
+  // 账号文件在 dataDir 里跟随数据备份；旧 access.json 仍只存放应急管理员。
+  const accountsFile = options.accountsFile !== undefined
+    ? path.resolve(options.accountsFile)
+    : process.env.TUSHUO_ACCOUNTS_FILE
+      ? path.resolve(process.env.TUSHUO_ACCOUNTS_FILE)
+      : path.join(dataRoot, 'accounts.json')
+  let accountsStore = readAccountsStore(accountsFile)
+  if (!accountsStore && accessConfig) {
+    accountsStore = {
+      version: 1,
+      sessionSecret: crypto.randomBytes(32).toString('base64url'),
+      sessionDays: Number.isFinite(accessConfig.sessionDays) && accessConfig.sessionDays > 0 ? accessConfig.sessionDays : 14,
+      accounts: []
+    }
+    writeAccountsStore(accountsFile, accountsStore)
+  }
+  const authEnabled = !!(accessConfig || accountsStore)
+  const sessionSecret = accessConfig?.sessionSecret || accountsStore?.sessionSecret || ''
+  const sessionDays = Number.isFinite(accessConfig?.sessionDays) && accessConfig.sessionDays > 0
+    ? accessConfig.sessionDays
+    : (Number.isFinite(accountsStore?.sessionDays) && accountsStore.sessionDays > 0 ? accountsStore.sessionDays : 14)
+  let feishuConfig = options.feishuConfig !== undefined ? options.feishuConfig : loadFeishuConfig()
+  if (!authEnabled) feishuConfig = null
+  let accountsWriteTail = Promise.resolve()
+  function withAccountsLock(task) {
+    const run = accountsWriteTail.then(task, task)
+    accountsWriteTail = run.then(() => undefined, () => undefined)
+    return run
+  }
+  function saveAccounts() {
+    writeAccountsStore(accountsFile, accountsStore)
+  }
   const distRoot = options.distDir ? path.resolve(options.distDir) : null
   const distIndex = distRoot ? path.join(distRoot, 'index.html') : null
   const projectDir = (id) => path.join(projectsDir, id)
@@ -370,6 +541,44 @@ export function createApp(options = {}) {
       return { project, result }
     })
   }
+
+  function legacyAdminAccount() {
+    if (!accessConfig) return null
+    return {
+      id: LEGACY_ADMIN_ID, kind: 'legacy', role: 'admin', status: 'active',
+      username: accessConfig.username, displayName: '管理员（应急）', isLegacy: true
+    }
+  }
+
+  /** 从会话 Cookie 解析当前账号；被停用、删除或重置密码后的会话立即失效。 */
+  function resolveSessionAccount(req) {
+    if (!authEnabled || !sessionSecret) return null
+    const session = readSessionToken(readCookie(req, AUTH_COOKIE_NAME), sessionSecret)
+    if (!session) return null
+    if (session.uid === LEGACY_ADMIN_ID) {
+      if (!accessConfig || session.sv !== 0) return null
+      return legacyAdminAccount()
+    }
+    const account = accountsStore.accounts.find((entry) => entry.id === session.uid)
+    if (!account || account.status !== 'active') return null
+    const version = Number.isInteger(account.sessionVersion) ? account.sessionVersion : 0
+    if (version !== session.sv) return null
+    return account
+  }
+
+  function sessionVersionOf(account) {
+    return account?.id === LEGACY_ADMIN_ID ? 0 : (Number.isInteger(account?.sessionVersion) ? account.sessionVersion : 1)
+  }
+
+  function projectRoleFor(account, project) {
+    if (!account) return null
+    if (account.kind === 'client') {
+      return Array.isArray(account.projectIds) && account.projectIds.includes(project.id) ? 'comment' : null
+    }
+    if (account.role === 'admin' || account.role === 'member') return 'edit'
+    return null
+  }
+
   function loadAccess(write) {
     return async (req, res, next) => {
       try {
@@ -377,12 +586,60 @@ export function createApp(options = {}) {
         if (!PROJECT_ID_RE.test(id)) throw new HttpError(400, '项目 ID 格式不正确')
         const project = await loadProject(id)
         if (!project) throw new HttpError(404, '项目不存在')
-        req.role = authenticate(req, project, write)
+        if (authEnabled) {
+          const account = req.account ?? resolveSessionAccount(req)
+          if (!account) throw new HttpError(401, '请先登录')
+          const role = projectRoleFor(account, project)
+          // 对客户不泄露“项目存在但没分配给你”。
+          if (!role) throw new HttpError(404, '项目不存在或未分配给你')
+          if (write && role === 'view') throw new HttpError(403, '当前为只读权限，无权修改此白板')
+          req.account = account
+          req.role = role
+        } else {
+          req.role = authenticate(req, project, write)
+        }
         req.project = project
         next()
       } catch (err) {
         next(err)
       }
+    }
+  }
+
+  function requireAdmin(req, res, next) {
+    if (!authEnabled) return res.status(403).json({ message: '本地开发模式未启用账号管理' })
+    if (!req.account) return res.status(401).json({ message: '请先登录' })
+    if (req.account.role !== 'admin') return res.status(403).json({ message: '需要管理员权限' })
+    next()
+  }
+
+  async function loadAllProjects() {
+    let entries
+    try {
+      entries = await fsp.readdir(projectsDir, { withFileTypes: true })
+    } catch (error) {
+      if (error.code === 'ENOENT') return []
+      throw error
+    }
+    const projects = []
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !PROJECT_ID_RE.test(entry.name)) continue
+      try {
+        const project = await loadProject(entry.name)
+        if (project) projects.push(project)
+      } catch (error) {
+        console.warn(`[tushuo] 读取项目 ${entry.name} 失败：${error.message}`)
+      }
+    }
+    return projects.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
+  }
+
+  function projectSummary(project, role) {
+    return {
+      id: project.id, title: project.title, description: project.description || '',
+      createdAt: project.createdAt, updatedAt: project.updatedAt,
+      drawingName: project.drawing?.name || null, itemCount: project.items?.length || 0,
+      role
     }
   }
   // 上传先落到 dataDir/tmp，业务校验通过后再 rename 到 assets/。
@@ -405,36 +662,208 @@ export function createApp(options = {}) {
     res.json({ ok: true, service: 'tushuo-cad-board', time: new Date().toISOString() })
   })
 
-  /* ------------------------------- 内部访问登录 ------------------------------- */
+  /* --------------------------- 账号 / 飞书登录 --------------------------- */
   const authJson = express.json({ limit: '16kb', strict: true })
+  const feishuEnabled = !!(authEnabled && feishuConfig?.appId && feishuConfig?.appSecret &&
+    feishuConfig?.redirectUri && feishuConfig?.apiBase)
+
+  function notePasswordFailure(req) {
+    const key = accessClientKey(req)
+    const now = Date.now()
+    const failures = accessFailures.get(key)
+    if (failures && failures.resetAt > now) failures.count += 1
+    else accessFailures.set(key, { count: 1, resetAt: now + AUTH_FAILURE_WINDOW_MS })
+  }
+
+  function feishuStateFor(next) {
+    const nonce = crypto.randomBytes(16).toString('base64url')
+    const payload = Buffer.from(JSON.stringify({
+      p: 'login', next: sanitizeNextPath(next), exp: Date.now() + FEISHU_STATE_TTL_MS, n: nonce
+    }), 'utf8').toString('base64url')
+    return {
+      state: `${payload}.${hmacBase64(sessionSecret, `tushuo-feishu-state:${payload}`)}`,
+      nonce
+    }
+  }
+
+  function readFeishuState(raw) {
+    if (typeof raw !== 'string' || !raw) return null
+    const separator = raw.lastIndexOf('.')
+    if (separator <= 0) return null
+    const payload = raw.slice(0, separator)
+    if (!tokenMatches(raw.slice(separator + 1), hmacBase64(sessionSecret, `tushuo-feishu-state:${payload}`))) return null
+    let parsed
+    try { parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) } catch { return null }
+    if (!isObject(parsed) || parsed.p !== 'login' || !Number.isFinite(parsed.exp) || parsed.exp <= Date.now() ||
+        typeof parsed.n !== 'string' || !parsed.n) return null
+    return { next: sanitizeNextPath(parsed.next), nonce: parsed.n }
+  }
+
+  async function feishuJson(url, options) {
+    const response = await fetch(url, { ...options, signal: AbortSignal.timeout(10_000) })
+    const text = await response.text()
+    let json = null
+    try { json = JSON.parse(text) } catch { /* reported below */ }
+    if (!response.ok || !isObject(json)) throw new Error(`飞书接口返回异常（HTTP ${response.status}）`)
+    return json
+  }
+
+  async function loadFeishuUser(code) {
+    const tokenResponse = await feishuJson(`${feishuConfig.apiBase}/open-apis/authen/v2/oauth/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify({
+        grant_type: 'authorization_code',
+        client_id: feishuConfig.appId,
+        client_secret: feishuConfig.appSecret,
+        code,
+        redirect_uri: feishuConfig.redirectUri
+      })
+    })
+    const data = isObject(tokenResponse.data) ? tokenResponse.data : {}
+    const token = tokenResponse.access_token || data.access_token
+    const apiCode = typeof tokenResponse.code === 'number' ? tokenResponse.code : 0
+    if (apiCode !== 0 || typeof token !== 'string' || !token) throw new Error('飞书授权码换取令牌失败')
+
+    const infoResponse = await feishuJson(`${feishuConfig.apiBase}/open-apis/authen/v1/user_info`, {
+      headers: { Authorization: `Bearer ${token}` }
+    })
+    const infoCode = typeof infoResponse.code === 'number' ? infoResponse.code : 0
+    const user = isObject(infoResponse.data) ? infoResponse.data : infoResponse
+    const openId = typeof user.open_id === 'string' ? user.open_id : ''
+    if (infoCode !== 0 || !openId) throw new Error('飞书用户信息缺少 open_id')
+    return {
+      openId,
+      unionId: typeof user.union_id === 'string' ? user.union_id : '',
+      tenantKey: typeof user.tenant_key === 'string' ? user.tenant_key : '',
+      name: typeof user.name === 'string' && user.name.trim() ? user.name.trim().slice(0, 80) : '飞书成员',
+      avatarUrl: typeof user.avatar_url === 'string' ? user.avatar_url.slice(0, 1000) : ''
+    }
+  }
+
   app.get('/api/auth/status', (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
-    if (!accessEnabled) return res.json({ authEnabled: false, authenticated: true })
-    res.json({ authEnabled: true, authenticated: isAccessAuthenticated(req, accessConfig) })
+    const account = authEnabled ? resolveSessionAccount(req) : null
+    res.json({
+      authEnabled,
+      authenticated: authEnabled ? !!account : true,
+      account: account ? publicAuthAccount(account, accessConfig) : null,
+      feishuEnabled
+    })
   })
-  app.post('/api/auth/login', authJson, (req, res, next) => {
+
+  app.get('/api/auth/feishu/login', (req, res, next) => {
     try {
       res.setHeader('Cache-Control', 'no-store')
-      if (!accessEnabled) return res.json({ ok: true, authEnabled: false })
+      if (!feishuEnabled) return res.redirect(302, '/?loginError=feishu_unavailable')
+      const { state, nonce } = feishuStateFor(typeof req.query.next === 'string' ? req.query.next : '/')
+      const target = new URL(`${feishuConfig.apiBase}/open-apis/authen/v1/authorize`)
+      target.searchParams.set('app_id', feishuConfig.appId)
+      target.searchParams.set('redirect_uri', feishuConfig.redirectUri)
+      target.searchParams.set('state', state)
+      res.setHeader('Set-Cookie', feishuStateCookie(req, nonce, Math.round(FEISHU_STATE_TTL_MS / 1000)))
+      res.redirect(302, target.toString())
+    } catch (error) { next(error) }
+  })
+
+  app.get('/api/auth/feishu/callback', asyncHandler(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store')
+    const failed = (reason) => {
+      res.setHeader('Set-Cookie', feishuStateCookie(req, '', 0))
+      res.redirect(302, `/?loginError=${reason}`)
+    }
+    if (!feishuEnabled) return failed('feishu_unavailable')
+    if (req.query.error) return failed('feishu_denied')
+    const code = typeof req.query.code === 'string' ? req.query.code : ''
+    const verified = readFeishuState(typeof req.query.state === 'string' ? req.query.state : '')
+    if (!verified) return failed('feishu_state')
+    if (!tokenMatches(readCookie(req, FEISHU_STATE_COOKIE), verified.nonce)) return failed('feishu_state')
+    if (!code) return failed('feishu_failed')
+    let user
+    try {
+      user = await loadFeishuUser(code)
+    } catch (error) {
+      console.warn(`[tushuo] 飞书登录失败：${error.message}`)
+      return failed('feishu_failed')
+    }
+    if (feishuConfig.tenantKey && user.tenantKey !== feishuConfig.tenantKey) return failed('feishu_forbidden')
+
+    let account
+    try {
+      account = await withAccountsLock(async () => {
+        const now = new Date().toISOString()
+        let found = accountsStore.accounts.find((entry) => entry.kind === 'team' && entry.feishuOpenId === user.openId)
+        if (!found) {
+          found = {
+            id: `u_${crypto.randomBytes(6).toString('hex')}`, kind: 'team', role: 'member', status: 'active',
+            feishuOpenId: user.openId, feishuUnionId: user.unionId, feishuTenantKey: user.tenantKey,
+            displayName: user.name, avatarUrl: user.avatarUrl || null,
+            createdAt: now, updatedAt: now, lastLoginAt: now, sessionVersion: 1
+          }
+          accountsStore.accounts.push(found)
+        } else {
+          if (found.status !== 'active') return { disabled: true }
+          found.displayName = user.name
+          found.avatarUrl = user.avatarUrl || found.avatarUrl || null
+          found.feishuUnionId = user.unionId || found.feishuUnionId || ''
+          found.feishuTenantKey = user.tenantKey || found.feishuTenantKey || ''
+          found.lastLoginAt = now
+          found.updatedAt = now
+        }
+        saveAccounts()
+        return found
+      })
+    } catch (error) {
+      console.error('[tushuo] 保存飞书账号失败：', error.message)
+      return failed('feishu_failed')
+    }
+    if (account.disabled) return failed('feishu_disabled')
+
+    res.setHeader('Set-Cookie', feishuStateCookie(req, '', 0))
+    appendSetCookie(res, accessCookie(req, sessionTokenFor(sessionSecret, account.id, sessionVersionOf(account), sessionDays), Math.round(sessionDays * 86400)))
+    res.redirect(302, verified.next)
+  }))
+
+  app.post('/api/auth/login', authJson, async (req, res, next) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store')
+      if (!authEnabled) return res.json({ ok: true, authEnabled: false, authenticated: true })
       const key = accessClientKey(req)
       const now = Date.now()
       const failures = accessFailures.get(key)
       if (failures && failures.resetAt > now && failures.count >= AUTH_MAX_FAILURES) {
         return res.status(429).json({ message: '登录尝试次数过多，请稍后再试' })
       }
-      const username = isObject(req.body) && typeof req.body.username === 'string' ? req.body.username : ''
+      const username = isObject(req.body) && typeof req.body.username === 'string' ? req.body.username.trim().toLowerCase() : ''
       const password = isObject(req.body) && typeof req.body.password === 'string' ? req.body.password : ''
-      const valid = username.length <= 200 && password.length <= 500 &&
-        username === accessConfig.username && verifyAccessPassword(password, accessConfig.passwordHash)
-      if (!valid) {
-        if (failures && failures.resetAt > now) failures.count += 1
-        else accessFailures.set(key, { count: 1, resetAt: now + AUTH_FAILURE_WINDOW_MS })
+      let account = null
+      if (username.length <= 200 && password.length <= 500) {
+        if (accessConfig && username === accessConfig.username.trim().toLowerCase() &&
+            verifyAccessPassword(password, accessConfig.passwordHash)) {
+          account = legacyAdminAccount()
+        } else {
+          const client = accountsStore.accounts.find((entry) => entry.kind === 'client' && entry.username === username)
+          if (client && verifyAccessPassword(password, client.passwordHash)) account = client
+        }
+      }
+      if (!account) {
+        notePasswordFailure(req)
         return res.status(401).json({ message: '账号或密码不正确' })
       }
+      if (account.status !== 'active') return res.status(403).json({ message: '账号已停用，请联系管理员' })
       accessFailures.delete(key)
-      const days = Number.isFinite(accessConfig.sessionDays) && accessConfig.sessionDays > 0 ? accessConfig.sessionDays : 7
-      res.setHeader('Set-Cookie', accessCookie(req, sessionTokenFor(accessConfig), Math.round(days * 86400)))
-      res.json({ ok: true })
+      if (account.id !== LEGACY_ADMIN_ID) {
+        account = await withAccountsLock(async () => {
+          const fresh = accountsStore.accounts.find((entry) => entry.id === account.id)
+          if (!fresh || fresh.status !== 'active') throw new HttpError(403, '账号已停用，请联系管理员')
+          fresh.lastLoginAt = new Date().toISOString()
+          fresh.updatedAt = fresh.lastLoginAt
+          saveAccounts()
+          return fresh
+        })
+      }
+      res.setHeader('Set-Cookie', accessCookie(req, sessionTokenFor(sessionSecret, account.id, sessionVersionOf(account), sessionDays), Math.round(sessionDays * 86400)))
+      res.json({ ok: true, authEnabled: true, account: publicAuthAccount(account, accessConfig) })
     } catch (error) { next(error) }
   })
   app.post('/api/auth/logout', (req, res) => {
@@ -443,15 +872,20 @@ export function createApp(options = {}) {
     res.json({ ok: true })
   })
   app.use('/api', (req, res, next) => {
-    if (!accessEnabled) return next()
+    if (!authEnabled) return next()
     if (req.path.startsWith('/auth/')) return next()
-    if (isAccessAuthenticated(req, accessConfig)) return next()
+    const account = resolveSessionAccount(req)
+    if (account) {
+      req.account = account
+      return next()
+    }
     res.setHeader('X-Tushuo-Auth', 'required')
-    res.status(401).json({ message: '请先登录内部访问账号' })
+    res.status(401).json({ message: '请先登录' })
   })
 
   /* ------------------------------- 创建白板 ------------------------------- */
   app.post('/api/projects', jsonBody, asyncHandler(async (req, res) => {
+    if (authEnabled && req.account?.kind === 'client') throw new HttpError(403, '客户账号只能查看和批注已分配的项目，不能新建项目')
     const { title, description } = parseCreateInput(req.body)
     let id = ''
     for (let attempt = 0; attempt < 8 && !id; attempt += 1) {
@@ -474,6 +908,191 @@ export function createApp(options = {}) {
     res.status(201).json({ project: publicProject(record, 'edit'), editToken: record.editToken })
   }))
 
+  /* ----------------------------- 当前账号的项目 ----------------------------- */
+  app.get('/api/projects', asyncHandler(async (req, res) => {
+    if (!authEnabled) throw new HttpError(401, '当前是本地开发模式，请从本机项目记录打开')
+    const all = await loadAllProjects()
+    const projects = all
+      .map((project) => ({ project, role: projectRoleFor(req.account, project) }))
+      .filter((entry) => entry.role)
+      .map((entry) => projectSummary(entry.project, entry.role))
+    res.setHeader('Cache-Control', 'no-store')
+    res.json({ projects })
+  }))
+
+  /* ------------------------- 管理员：客户账号与项目分配 ------------------------- */
+  function adminProjectIds(value) {
+    if (!Array.isArray(value)) fail(400, '分配项目必须是项目 ID 数组')
+    if (value.length > 1000) fail(400, '一次分配的项目数量过多')
+    const ids = [...new Set(value)]
+    for (const id of ids) {
+      if (typeof id !== 'string' || !PROJECT_ID_RE.test(id) || !fs.existsSync(projectFile(id))) {
+        fail(400, `项目不存在：${typeof id === 'string' ? id : '未知项目'}`)
+      }
+    }
+    return ids
+  }
+
+  function adminText(raw, label, max, required = false) {
+    if (raw === undefined && !required) return undefined
+    if (typeof raw !== 'string') fail(400, `${label}必须为字符串`)
+    const text = raw.trim()
+    if (required && !text) fail(400, `${label}不能为空`)
+    if (text.length > max) fail(400, `${label}不能超过 ${max} 个字符`)
+    return text
+  }
+
+  function adminClientPassword(body) {
+    const raw = isObject(body) && body.password !== undefined ? body.password : undefined
+    if (raw === undefined || raw === '') return newClientPassword()
+    if (typeof raw !== 'string') fail(400, '密码必须为字符串')
+    if (raw.length < PASSWORD_MIN) fail(400, `密码至少需要 ${PASSWORD_MIN} 位`)
+    if (raw.length > 200) fail(400, '密码不能超过 200 位')
+    return raw
+  }
+
+  function activeAdminCountExcluding(accountId) {
+    let count = accessConfig ? 1 : 0
+    for (const account of accountsStore.accounts) {
+      if (account.id === accountId) continue
+      if (account.kind === 'team' && account.status === 'active' && account.role === 'admin') count += 1
+    }
+    return count
+  }
+
+  app.get('/api/admin/overview', requireAdmin, asyncHandler(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store')
+    const all = await loadAllProjects()
+    const clients = accountsStore.accounts
+      .filter((account) => account.kind === 'client')
+      .map((account) => publicAuthAccount(account, accessConfig))
+      .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')))
+    const team = accountsStore.accounts
+      .filter((account) => account.kind === 'team')
+      .map((account) => publicAuthAccount(account, accessConfig))
+      .sort((a, b) => (a.role === b.role ? String(a.displayName).localeCompare(String(b.displayName)) : a.role === 'admin' ? -1 : 1))
+    const projects = all.map((project) => ({
+      ...projectSummary(project, 'edit'),
+      assignedClientIds: clients.filter((client) => client.projectIds.includes(project.id)).map((client) => client.id)
+    }))
+    res.json({ clients, team, projects })
+  }))
+
+  app.post('/api/admin/clients', requireAdmin, jsonBody, asyncHandler(async (req, res) => {
+    if (!isObject(req.body)) fail(400, '请求体必须为 JSON 对象')
+    const allowed = new Set(['username', 'displayName', 'organization', 'password', 'projectIds'])
+    const unknown = Object.keys(req.body).filter((key) => !allowed.has(key))
+    if (unknown.length > 0) fail(400, `不支持的字段：${unknown.join('、')}`)
+    const username = adminText(req.body.username, '登录名', 40, true).toLowerCase()
+    if (!USERNAME_RE.test(username)) fail(400, '登录名需为 3–40 位字母、数字、中文或 . _ - @，且以字母、数字或中文开头')
+    if (accessConfig && username === accessConfig.username.trim().toLowerCase()) fail(409, '登录名已被使用')
+    const displayName = adminText(req.body.displayName, '客户名称', 80, true)
+    const organization = adminText(req.body.organization, '单位 / 备注', 120) || ''
+    const password = adminClientPassword(req.body)
+    const projectIds = req.body.projectIds === undefined ? [] : adminProjectIds(req.body.projectIds)
+    let account
+    await withAccountsLock(async () => {
+      if (accountsStore.accounts.some((entry) => entry.kind === 'client' && entry.username === username)) {
+        throw new HttpError(409, '登录名已被使用')
+      }
+      const now = new Date().toISOString()
+      account = {
+        id: `u_${crypto.randomBytes(6).toString('hex')}`, kind: 'client', role: 'client', status: 'active',
+        username, displayName, organization, passwordHash: hashAccessPassword(password), projectIds,
+        createdAt: now, updatedAt: now, lastLoginAt: null, sessionVersion: 1
+      }
+      accountsStore.accounts.push(account)
+      saveAccounts()
+    })
+    res.status(201).json({ account: publicAuthAccount(account, accessConfig), initialPassword: password })
+  }))
+
+  app.patch('/api/admin/clients/:id', requireAdmin, jsonBody, asyncHandler(async (req, res) => {
+    if (!isObject(req.body)) fail(400, '请求体必须为 JSON 对象')
+    const allowed = new Set(['displayName', 'organization', 'projectIds', 'status'])
+    const unknown = Object.keys(req.body).filter((key) => !allowed.has(key))
+    if (unknown.length > 0) fail(400, `不支持的字段：${unknown.join('、')}`)
+    if (Object.keys(req.body).length === 0) fail(400, '没有要修改的内容')
+    const displayName = req.body.displayName === undefined ? undefined : adminText(req.body.displayName, '客户名称', 80, true)
+    const organization = req.body.organization === undefined ? undefined : adminText(req.body.organization, '单位 / 备注', 120)
+    const projectIds = req.body.projectIds === undefined ? undefined : adminProjectIds(req.body.projectIds)
+    if (req.body.status !== undefined && req.body.status !== 'active' && req.body.status !== 'disabled') {
+      fail(400, '账号状态仅支持 active 或 disabled')
+    }
+    let account
+    await withAccountsLock(async () => {
+      account = accountsStore.accounts.find((entry) => entry.id === req.params.id && entry.kind === 'client')
+      if (!account) throw new HttpError(404, '客户账号不存在')
+      if (displayName !== undefined) account.displayName = displayName
+      if (organization !== undefined) account.organization = organization
+      if (projectIds !== undefined) account.projectIds = projectIds
+      if (req.body.status !== undefined && req.body.status !== account.status) {
+        account.status = req.body.status
+        account.sessionVersion = (Number.isInteger(account.sessionVersion) ? account.sessionVersion : 1) + 1
+      }
+      account.updatedAt = new Date().toISOString()
+      saveAccounts()
+    })
+    res.json({ account: publicAuthAccount(account, accessConfig) })
+  }))
+
+  app.post('/api/admin/clients/:id/reset-password', requireAdmin, jsonBody, asyncHandler(async (req, res) => {
+    if (req.body !== undefined && !isObject(req.body)) fail(400, '请求体必须为 JSON 对象')
+    const password = adminClientPassword(req.body)
+    let account
+    await withAccountsLock(async () => {
+      account = accountsStore.accounts.find((entry) => entry.id === req.params.id && entry.kind === 'client')
+      if (!account) throw new HttpError(404, '客户账号不存在')
+      account.passwordHash = hashAccessPassword(password)
+      account.sessionVersion = (Number.isInteger(account.sessionVersion) ? account.sessionVersion : 1) + 1
+      account.updatedAt = new Date().toISOString()
+      saveAccounts()
+    })
+    res.json({ account: publicAuthAccount(account, accessConfig), password })
+  }))
+
+  app.delete('/api/admin/clients/:id', requireAdmin, asyncHandler(async (req, res) => {
+    await withAccountsLock(async () => {
+      const index = accountsStore.accounts.findIndex((entry) => entry.id === req.params.id && entry.kind === 'client')
+      if (index < 0) throw new HttpError(404, '客户账号不存在')
+      accountsStore.accounts.splice(index, 1)
+      saveAccounts()
+    })
+    res.json({ ok: true })
+  }))
+
+  app.patch('/api/admin/team/:id', requireAdmin, jsonBody, asyncHandler(async (req, res) => {
+    if (!isObject(req.body)) fail(400, '请求体必须为 JSON 对象')
+    const allowed = new Set(['role', 'status'])
+    const unknown = Object.keys(req.body).filter((key) => !allowed.has(key))
+    if (unknown.length > 0) fail(400, `不支持的字段：${unknown.join('、')}`)
+    if (req.body.role !== undefined && req.body.role !== 'admin' && req.body.role !== 'member') {
+      fail(400, '团队成员角色仅支持 admin 或 member')
+    }
+    if (req.body.status !== undefined && req.body.status !== 'active' && req.body.status !== 'disabled') {
+      fail(400, '账号状态仅支持 active 或 disabled')
+    }
+    if (req.body.role === undefined && req.body.status === undefined) fail(400, '没有要修改的内容')
+    let account
+    await withAccountsLock(async () => {
+      account = accountsStore.accounts.find((entry) => entry.id === req.params.id && entry.kind === 'team')
+      if (!account) throw new HttpError(404, '团队成员不存在')
+      const nextRole = req.body.role === undefined ? account.role : req.body.role
+      const nextStatus = req.body.status === undefined ? account.status : req.body.status
+      if ((nextRole !== 'admin' || nextStatus !== 'active') && activeAdminCountExcluding(account.id) === 0) {
+        throw new HttpError(400, '至少需要保留一个可用的管理员')
+      }
+      if (nextStatus !== account.status) {
+        account.sessionVersion = (Number.isInteger(account.sessionVersion) ? account.sessionVersion : 1) + 1
+      }
+      account.role = nextRole
+      account.status = nextStatus
+      account.updatedAt = new Date().toISOString()
+      saveAccounts()
+    })
+    res.json({ account: publicAuthAccount(account, accessConfig) })
+  }))
+
   /* --------------------------- 读取白板（编辑/只读） --------------------------- */
   app.get('/api/projects/:id', loadAccess(false), (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
@@ -482,11 +1101,15 @@ export function createApp(options = {}) {
 
   /* ------------------------------- 修改白板 ------------------------------- */
   const updateHandler = asyncHandler(async (req, res) => {
+    if (req.role === 'comment' && isObject(req.body) &&
+        (req.body.title !== undefined || req.body.description !== undefined)) {
+      throw new HttpError(403, '客户账号只能查看和批注，不能修改项目信息')
+    }
     const { project } = await mutateProject(req.params.id, (fresh) => {
       const patch = parsePatch(req.body, fresh)
       Object.assign(fresh, patch)
     })
-    res.json({ project: publicProject(project, 'edit') })
+    res.json({ project: publicProject(project, req.role) })
   })
   app.put('/api/projects/:id', loadAccess(true), jsonBody, updateHandler)
   app.patch('/api/projects/:id', loadAccess(true), jsonBody, updateHandler)
@@ -524,7 +1147,11 @@ export function createApp(options = {}) {
   })
 
   /* ------------------------------- 上传图纸 ------------------------------- */
-  app.post('/api/projects/:id/drawing', loadAccess(true), uploadSingle, async (req, res, next) => {
+  function requireEditRole(req, res, next) {
+    if (req.role !== 'edit') return res.status(403).json({ message: '客户账号只能查看和批注，不能更换图纸' })
+    next()
+  }
+  app.post('/api/projects/:id/drawing', loadAccess(true), requireEditRole, uploadSingle, async (req, res, next) => {
     const file = req.file
     let movedPath = null
     try {
@@ -620,7 +1247,8 @@ export function createApp(options = {}) {
     console.error('[tushuo-cad-board] 未处理的错误：', err)
     return res.status(500).json({ message: '服务器内部错误，请稍后重试' })
   })
-  app.locals.accessEnabled = accessEnabled
+  app.locals.accessEnabled = authEnabled
+  app.locals.feishuEnabled = feishuEnabled
   return app
 }
 
@@ -636,7 +1264,7 @@ if (isMain) {
   const app = createApp({ dataDir, distDir })
   const server = app.listen(port, host, () => {
     console.log(`[tushuo-cad-board] API 服务已启动：http://${host}:${port}（数据目录：${dataDir}）`)
-    console.log(`[tushuo-cad-board] 内部访问登录：${app.locals.accessEnabled ? '已启用' : '未配置（开发模式，任何访问者都能打开）'}`)
+    console.log(`[tushuo-cad-board] 账号登录：${app.locals.accessEnabled ? '已启用' : '未配置（开发模式，任何访问者都能打开）'}`)
   })
   server.on('error', (err) => {
     if (err.code === 'EADDRINUSE') console.error(`[tushuo-cad-board] 端口 ${port} 已被占用，请通过 PORT 环境变量更换端口`)

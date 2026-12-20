@@ -112,6 +112,8 @@ function safeFileName(title: string): string {
 }
 
 export default function Workspace({ initialProject, accessKey, role }: WorkspaceProps) {
+  // 团队编辑（edit）、客户批注（comment）、旧只读分享（view）。
+  const canAnnotate = role !== 'view'
   const [project, setProject] = useState<Project>(() => ({ ...initialProject, role }))
   const projectRef = useRef(project)
   projectRef.current = project
@@ -161,7 +163,7 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
   }, [])
 
   const flushSave = useCallback(async (): Promise<void> => {
-    if (role !== 'edit' || savingRef.current) return
+    if (!canAnnotate || savingRef.current) return
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current)
       saveTimerRef.current = null
@@ -199,11 +201,11 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
         }
       }
     }
-  }, [role, accessKey])
+  }, [canAnnotate, accessKey])
 
   const queueSave = useCallback(
     (patch: ProjectPatch) => {
-      if (role !== 'edit') return
+      if (!canAnnotate) return
       pendingRef.current = { ...pendingRef.current, ...patch }
       setSaveState('saving')
       if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current)
@@ -212,7 +214,7 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
         void flushSave()
       }, 650)
     },
-    [role, flushSave]
+    [canAnnotate, flushSave]
   )
 
   // Make sure unsaved work gets a last chance when the tab is hidden or the page changes.
@@ -229,20 +231,20 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
         window.clearTimeout(saveTimerRef.current)
         saveTimerRef.current = null
       }
-      if (role === 'edit' && Object.keys(pendingRef.current).length > 0) {
+      if (canAnnotate && Object.keys(pendingRef.current).length > 0) {
         const lastPatch = pendingRef.current
         pendingRef.current = {}
         void updateProject(projectRef.current.id, accessKey, lastPatch).catch(() => {})
       }
     }
-  }, [flushSave, role, accessKey])
+  }, [flushSave, canAnnotate, accessKey])
 
   useEffect(() => {
     document.title = `${project.title || '图纸沟通'} · 图说`
   }, [project.title])
 
   useEffect(() => {
-    if (role === 'edit') {
+    if (role === 'edit' && accessKey) {
       rememberLocalProject({
         id: project.id,
         editToken: accessKey,
@@ -355,7 +357,7 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
   }, [view, loadState])
 
   useEffect(() => {
-    if (!view || role !== 'edit') return
+    if (!view || !canAnnotate) return
     let timer: number | null = null
     let lastSample = 0
     let lastFingerprint = ''
@@ -409,7 +411,7 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
 
   const patchItem = useCallback(
     (id: string, patch: Partial<BoardItem>) => {
-      if (role !== 'edit') return
+      if (!canAnnotate) return
       const items = projectRef.current.items.map((item) => (item.id === id ? { ...item, ...patch } : item))
       commitItems(items)
     },
@@ -443,7 +445,7 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
   /* -------------------------- Add annotations ------------------------- */
 
   const pickMedia = (kind: 'image' | 'video') => {
-    if (role !== 'edit' || loadState !== 'ready') return
+    if (!canAnnotate || loadState !== 'ready') return
     mediaKindRef.current = kind
     const input = mediaInputRef.current
     if (!input) return
@@ -466,12 +468,12 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
   }
 
   const addNoteOrPin = (type: 'note' | 'pin') => {
-    if (role !== 'edit' || loadState !== 'ready') return
+    if (!canAnnotate || loadState !== 'ready') return
     setPlacing({ type })
   }
 
   const handleRegionCreate = (points: BoardPoint[], centroid: BoardPoint) => {
-    if (!regionTool || role !== 'edit') return
+    if (!regionTool || !canAnnotate) return
     const item = createBoardItem(
       {
         type: 'region',
@@ -542,7 +544,7 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
   }
 
   const placeDroppedFiles = async (files: File[], clientX: number, clientY: number) => {
-    if (!view || role !== 'edit') return
+    if (!view || !canAnnotate) return
     const mediaFiles = files
       .map((file) => ({ file, kind: kindOfMedia(file) }))
       .filter((entry): entry is { file: File; kind: 'image' | 'video' } => entry.kind !== null)
@@ -633,7 +635,7 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
   }, [])
 
   const startRegionTool = () => {
-    if (role !== 'edit' || loadState !== 'ready' || !view) return
+    if (!canAnnotate || loadState !== 'ready' || !view) return
     setSelectedId(null)
     setPlacing(null)
     closePrint()
@@ -761,7 +763,7 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
   }
 
   const deleteItem = (id: string) => {
-    if (role !== 'edit') return
+    if (!canAnnotate) return
     const item = projectRef.current.items.find((entry) => entry.id === id)
     if (!item) return
     const ok = window.confirm(`删除这条${ITEM_TYPE_LABEL[item.type]}批注？`)
@@ -810,7 +812,7 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
   }, [shareOpen, helpOpen, printState, printMode, placing, regionTool, selectedId, closePrint])
 
   const onStageDragEnter = (event: DragEvent<HTMLElement>) => {
-    if (role !== 'edit' || !view) return
+    if (!canAnnotate || !view) return
     if (Array.from(event.dataTransfer.types ?? []).includes('Files')) {
       event.preventDefault()
       setDragOverCanvas(true)
@@ -818,7 +820,7 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
   }
 
   const onStageDragOver = (event: DragEvent<HTMLElement>) => {
-    if (role !== 'edit' || !view) return
+    if (!canAnnotate || !view) return
     if (Array.from(event.dataTransfer.types ?? []).includes('Files')) {
       event.preventDefault()
       event.dataTransfer.dropEffect = 'copy'
@@ -827,7 +829,7 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
   }
 
   const onStageDrop = (event: DragEvent<HTMLElement>) => {
-    if (role !== 'edit' || !view) return
+    if (!canAnnotate || !view) return
     event.preventDefault()
     setDragOverCanvas(false)
     if (printMode || placing || regionTool) return
@@ -945,6 +947,8 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
               <Share2 size={16} />
               <span className="btn-label">分享给设计方</span>
             </button>
+          ) : role === 'comment' ? (
+            <span className="readonly-badge commenter-badge" title="客户账号可以查看和添加批注，但不能更换图纸"><MessageSquare size={14} /> 客户可批注</span>
           ) : (
             <span className="readonly-badge"><Eye size={14} /> 只读浏览</span>
           )}
@@ -1051,8 +1055,8 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
           <div className="empty-drawing" data-testid="empty-drawing">
             <span className="empty-art"><UploadCloud size={32} /></span>
             <span className="eyebrow">START WITH A DRAWING</span>
-            <h2>先放上一张 CAD 图纸</h2>
-            <p>支持 DWG、DXF，最大 300 MB。上传后会自动铺满视野，像看地图一样缩放。</p>
+            <h2>{role === 'edit' ? '先放上一张 CAD 图纸' : '图纸还没有准备好'}</h2>
+            <p>{role === 'edit' ? '支持 DWG、DXF，最大 300 MB。上传后会自动铺满视野，像看地图一样缩放。' : '项目负责人还没有上传图纸，请稍后再打开看看。'}</p>
             {role === 'edit' ? (
               <button type="button" className="btn primary big" onClick={openDrawingPicker}>
                 <UploadCloud size={18} /> 选择 DWG / DXF 图纸
@@ -1114,7 +1118,7 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
           </div>
         ) : null}
 
-        {dragOverCanvas && role === 'edit' ? (
+        {dragOverCanvas && canAnnotate ? (
           <div className="canvas-drop-hint" aria-hidden="true">
             <span><ImagePlus size={26} /></span>
             <strong>松手，就把参考图 / 视频放在这里</strong>
@@ -1278,7 +1282,7 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
                   >
                     <Crosshair size={15} /> 定位到图纸
                   </button>
-                  {role === 'edit' ? (
+                  {canAnnotate ? (
                     <button type="button" className="btn danger-ghost" onClick={() => deleteItem(activeItem.id)}>
                       <Trash2 size={15} /> 删除
                     </button>
@@ -1288,7 +1292,7 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
                 {role === 'view' ? (
                   <p className="readonly-note"><Eye size={14} /> 这是只读分享，不能修改批注。</p>
                 ) : (
-                  <p className="detail-hint">修改会自动保存，设计方刷新链接就能看到。</p>
+                  <p className="detail-hint">修改会自动保存，团队刷新后就能看到。</p>
                 )}
               </div>
             </>
@@ -1304,7 +1308,7 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
                 </button>
               </div>
 
-              {role === 'edit' ? (
+              {canAnnotate ? (
                 <div className="add-row" role="group" aria-label="添加批注">
                   <button type="button" className="add-btn" data-testid="add-image" onClick={() => pickMedia('image')} disabled={loadState !== 'ready'}>
                     <span className="add-icon image"><ImagePlus size={18} /></span>图片
@@ -1328,9 +1332,9 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
                 {project.items.length === 0 ? (
                   <div className="empty-notes" data-testid="empty-notes">
                     <span className="empty-notes-icon"><StickyNote size={24} /></span>
-                    <strong>{role === 'edit' ? '把“这里要什么”贴出来' : '设计方还没有留下批注'}</strong>
+                    <strong>{role === 'view' ? '设计方还没有留下批注' : '把“这里要什么”贴出来'}</strong>
                     <p>
-                      {role === 'edit'
+                      {canAnnotate
                         ? '点上方的「图片 / 视频 / 便签 / 标记」，再在图纸上点一下想说的位置。'
                         : '你仍然可以放大缩小、点开已有说明，或框选一块打印。'}
                     </p>

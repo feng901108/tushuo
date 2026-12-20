@@ -995,7 +995,7 @@ describe('图说 CAD 白板后端 API', { concurrency: false }, () => {
     let res = await fetch(`${origin}/api/health`)
     assert.equal(res.status, 200, 'health should stay reachable without login')
     res = await fetch(`${origin}/api/auth/status`)
-    assert.deepEqual(await res.json(), { authEnabled: true, authenticated: false })
+    assert.deepEqual(await res.json(), { authEnabled: true, authenticated: false, account: null, feishuEnabled: false })
 
     res = await fetch(`${origin}/api/projects`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: '需要登录' })
@@ -1019,7 +1019,12 @@ describe('图说 CAD 白板后端 API', { concurrency: false }, () => {
     const cookie = setCookie.split(';')[0]
 
     res = await fetch(`${origin}/api/auth/status`, { headers: { cookie } })
-    assert.deepEqual(await res.json(), { authEnabled: true, authenticated: true })
+    const signedIn = await res.json()
+    assert.equal(signedIn.authEnabled, true)
+    assert.equal(signedIn.authenticated, true)
+    assert.equal(signedIn.account.role, 'admin')
+    assert.equal(signedIn.account.kind, 'legacy')
+    assert.equal(signedIn.account.username, 'tester')
     res = await fetch(`${origin}/api/projects`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', cookie }, body: JSON.stringify({ title: '已登录项目' })
     })

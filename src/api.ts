@@ -1,4 +1,6 @@
-import type { Asset, BoardItem, BoardPoint, Project, ProjectPatch, Role, ViewBox } from './types'
+import type {
+  Asset, AuthAccount, BoardItem, BoardPoint, Project, ProjectPatch, ProjectSummary, Role, ViewBox
+} from './types'
 
 export class ApiError extends Error {
   status: number
@@ -233,13 +235,14 @@ export function deriveProjectTitle(fileName: string): string {
   return base ? `${base.slice(0, 48)} · 设计沟通` : '未命名图纸项目'
 }
 
-export function getPathRole(pathname: string): { kind: 'home' | 'owner' | 'share' | 'invalid'; id?: string; key?: string } {
+export function getPathRole(pathname: string): { kind: 'home' | 'owner' | 'share' | 'admin' | 'invalid'; id?: string; key?: string } {
   let path = pathname
   if (APP_BASE && (path === APP_BASE || path.startsWith(`${APP_BASE}/`))) {
     path = path.slice(APP_BASE.length) || '/'
   }
   if (!path.startsWith('/')) path = `/${path}`
   if (path === '/' || path === '') return { kind: 'home' }
+  if (path === '/admin' || path === '/admin/') return { kind: 'admin' }
   const share = path.match(/^\/s\/([^/]+)\/?$/)
   if (share) {
     const key = new URLSearchParams(window.location.search).get('k') ?? ''
@@ -292,21 +295,23 @@ export function createBoardItem(options: AddItemOptions, width: number): BoardIt
   }
 }
 
-export type { BoardItem, ViewBox, Role }
+export type { BoardItem, ViewBox, Role, AuthAccount, ProjectSummary }
 
 
-/* ------------------------------- 内部访问登录 ------------------------------- */
+/* --------------------------- 账号、飞书登录与权限 --------------------------- */
 
 export interface AuthStatus {
   authEnabled: boolean
   authenticated: boolean
+  account: AuthAccount | null
+  feishuEnabled: boolean
 }
 
 export function getAuthStatus(): Promise<AuthStatus> {
   return jsonRequest(`${API_BASE}/auth/status`)
 }
 
-export function loginInternal(username: string, password: string): Promise<{ ok: boolean }> {
+export function loginWithPassword(username: string, password: string): Promise<{ ok: boolean; authEnabled?: boolean; account?: AuthAccount | null }> {
   return jsonRequest(`${API_BASE}/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -314,8 +319,81 @@ export function loginInternal(username: string, password: string): Promise<{ ok:
   })
 }
 
-export function logoutInternal(): Promise<{ ok: boolean }> {
+export function logoutAccount(): Promise<{ ok: boolean }> {
   return jsonRequest(`${API_BASE}/auth/logout`, { method: 'POST' })
+}
+
+export function feishuLoginUrl(next: string): string {
+  return `${API_BASE}/auth/feishu/login?next=${encodeURIComponent(next)}`
+}
+
+export interface AdminProjectSummary extends ProjectSummary {
+  assignedClientIds: string[]
+}
+
+export interface AdminOverview {
+  clients: AuthAccount[]
+  team: AuthAccount[]
+  projects: AdminProjectSummary[]
+}
+
+export interface ClientAccountInput {
+  username: string
+  displayName: string
+  organization?: string
+  password?: string
+  projectIds?: string[]
+}
+
+export interface ClientAccountPatch {
+  displayName?: string
+  organization?: string
+  projectIds?: string[]
+  status?: 'active' | 'disabled'
+}
+
+export function listProjects(): Promise<{ projects: ProjectSummary[] }> {
+  return jsonRequest(`${API_BASE}/projects`)
+}
+
+export function getAdminOverview(): Promise<AdminOverview> {
+  return jsonRequest(`${API_BASE}/admin/overview`)
+}
+
+export function createClientAccount(input: ClientAccountInput): Promise<{ account: AuthAccount; initialPassword: string }> {
+  return jsonRequest(`${API_BASE}/admin/clients`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input)
+  })
+}
+
+export function updateClientAccount(id: string, patch: ClientAccountPatch): Promise<{ account: AuthAccount }> {
+  return jsonRequest(`${API_BASE}/admin/clients/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch)
+  })
+}
+
+export function resetClientPassword(id: string, password?: string): Promise<{ account: AuthAccount; password: string }> {
+  return jsonRequest(`${API_BASE}/admin/clients/${encodeURIComponent(id)}/reset-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(password ? { password } : {})
+  })
+}
+
+export function deleteClientAccount(id: string): Promise<{ ok: boolean }> {
+  return jsonRequest(`${API_BASE}/admin/clients/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function updateTeamAccount(id: string, patch: { role?: 'admin' | 'member'; status?: 'active' | 'disabled' }): Promise<{ account: AuthAccount }> {
+  return jsonRequest(`${API_BASE}/admin/team/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch)
+  })
 }
 
 /** Public source repository URL, configured at build time (AGPL-3.0). */

@@ -10,5 +10,6 @@ dist-path/
 .env.*
 !.env.example
 server/access.json
+server/feishu.json
 *.pem
 *.key

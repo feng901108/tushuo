@@ -1,4 +1,34 @@
-export type Role = 'edit' | 'view'
+export type Role = 'edit' | 'comment' | 'view'
+
+export type AccountRole = 'admin' | 'member' | 'client'
+export type AccountKind = 'team' | 'client' | 'legacy'
+
+export interface AuthAccount {
+  id: string
+  kind: AccountKind
+  role: AccountRole
+  status: 'active' | 'disabled'
+  displayName: string
+  username?: string
+  organization?: string
+  projectIds?: string[]
+  avatarUrl?: string | null
+  isLegacy?: boolean
+  createdAt?: string | null
+  updatedAt?: string | null
+  lastLoginAt?: string | null
+}
+
+export interface ProjectSummary {
+  id: string
+  title: string
+  description: string
+  createdAt: string
+  updatedAt: string
+  drawingName: string | null
+  itemCount: number
+  role: Role
+}
 
 export type ItemType = 'image' | 'video' | 'note' | 'pin' | 'region'
 export type ItemColor = 'clay' | 'sage' | 'ochre' | 'ink'
@@ -136,5 +166,5 @@ export const DEFAULT_WIDTH: Record<ItemType, number> = {
 }
 
 export function projectRole(project: Project | null | undefined): Role {
-  return project?.role === 'view' ? 'view' : 'edit'
+  return project?.role ?? 'edit'
 }
