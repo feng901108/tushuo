@@ -11,7 +11,7 @@ import crypto from 'node:crypto'
 import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { createApp } from '../server/index.mjs'
+import { createApp, migrateProjectData } from '../server/index.mjs'
 
 const PROJECT_ID_RE = /^p_[a-f0-9]{10}$/
 const ASSET_ID_RE = /^a_[a-f0-9]{16}$/
@@ -118,12 +118,39 @@ async function uploadDrawing(id, filename, bytes, { token, header, field = 'file
   const params = token !== undefined ? { k: token } : {}
   const form = new FormData()
   if (bytes !== null) form.append(field, new Blob([bytes], { type }), filename)
-  const res = await fetch(apiUrl(`/api/projects/${id}/drawing`, params), {
+  const res = await fetch(apiUrl(`/api/projects/${id}/drawings`, params), {
     method: 'POST',
     headers: header ? { 'x-access-token': header } : undefined,
     body: form
   })
   return readJson(res)
+}
+
+async function patchDrawing(id, token, drawingId, payload, { header, method = 'PATCH', raw = false } = {}) {
+  const headers = { 'Content-Type': 'application/json' }
+  if (header) headers['x-access-token'] = header
+  const params = token !== undefined ? { k: token } : {}
+  const res = await fetch(apiUrl(`/api/projects/${id}/drawings/${drawingId}`, params), {
+    method,
+    headers,
+    body: raw ? payload : JSON.stringify(payload)
+  })
+  return readJson(res)
+}
+
+async function deleteDrawing(id, token, drawingId, { header } = {}) {
+  const params = token !== undefined ? { k: token } : {}
+  const res = await fetch(apiUrl(`/api/projects/${id}/drawings/${drawingId}`, params), {
+    method: 'DELETE',
+    headers: header ? { 'x-access-token': header } : undefined
+  })
+  return readJson(res)
+}
+
+async function addDrawing(board, filename = '图纸.dxf', bytes = DXF_BYTES) {
+  const result = await uploadDrawing(board.id, filename, bytes, { token: board.edit })
+  assert.equal(result.res.status, 201, result.text)
+  return result.json
 }
 
 const assetDiskDir = (root, id) => path.join(root, 'projects', id, 'assets')
@@ -220,9 +247,9 @@ describe('图说 CAD 白板后端 API', { concurrency: false }, () => {
     assert.equal(project.title, payload.title)
     assert.equal(project.description, payload.description)
     assert.equal(project.role, 'edit')
-    assert.equal(project.drawing, null)
+    assert.deepEqual(project.drawings, [])
     assert.deepEqual(project.items, [])
-    assert.equal(project.view, null)
+    assert.equal('view' in project, false)
     assert.deepEqual(project.assets, [])
     for (const key of ['createdAt', 'updatedAt']) {
       assert.equal(typeof project[key], 'string')
@@ -244,6 +271,9 @@ describe('图说 CAD 白板后端 API', { concurrency: false }, () => {
     const stored = JSON.parse(await fsp.readFile(path.join(dir, 'project.json'), 'utf8'))
     assert.equal(stored.editToken, json.editToken)
     assert.equal(stored.shareToken, project.shareToken)
+    assert.equal(stored.schemaVersion, 2)
+    assert.deepEqual(stored.drawings, [])
+    assert.deepEqual(stored.shares, [])
     assert.deepEqual(stored.items, [])
     assert.deepEqual(stored.assets, [])
     assert.ok((await fsp.stat(path.join(dir, 'assets'))).isDirectory())
@@ -256,6 +286,31 @@ describe('图说 CAD 白板后端 API', { concurrency: false }, () => {
     const third = await createBoard({})
     assert.equal(third.project.title, '未命名白板')
     assert.equal(third.project.description, '')
+  })
+
+  test('旧单图纸项目迁移：drawing 变 drawings[0]，items 归属图纸，view 跟随图纸且迁移幂等', () => {
+    const legacy = {
+      id: 'p_1234567890', title: '旧项目', description: '', createdAt: '2026-12-18T00:00:00.000Z', updatedAt: '2026-12-19T00:00:00.000Z',
+      drawing: { assetId: 'a_0123456789abcdef', name: '旧图.dxf', ext: 'dxf', size: 123, uploadedAt: '2026-12-18T01:00:00.000Z' },
+      view: { minX: 1, minY: 2, maxX: 3, maxY: 4 },
+      items: [{ id: 'it_old', type: 'note', x: 5, y: 6, title: '旧批注', body: '', createdAt: '2026-12-18T02:00:00.000Z' }],
+      assets: [{ id: 'a_0123456789abcdef', kind: 'drawing', name: '旧图.dxf', mime: 'image/vnd.dxf', size: 123, ext: 'dxf', createdAt: '2026-12-18T01:00:00.000Z', file: '00000000-0000-4000-8000-000000000000.dxf' }],
+      editToken: 'legacy-edit', shareToken: 'legacy-share'
+    }
+    const migrated = migrateProjectData(legacy)
+    assert.equal(migrated.schemaVersion, 2)
+    assert.equal(migrated.drawings.length, 1)
+    assert.match(migrated.drawings[0].id, /^d_[a-f0-9]{12}$/)
+    assert.equal(migrated.drawings[0].assetId, legacy.drawing.assetId)
+    assert.deepEqual(migrated.drawings[0].view, legacy.view)
+    assert.equal(migrated.items[0].drawingId, migrated.drawings[0].id)
+    assert.equal(migrated.items[0].title, '旧批注')
+    assert.deepEqual(migrated.shares, [])
+    assert.equal('drawing' in migrated, false)
+    assert.equal('view' in migrated, false)
+    assert.equal('drawing' in legacy, true, '迁移不应修改传入对象')
+    assert.deepEqual(migrateProjectData(migrated), migrated, '再次迁移应保持幂等')
+    assert.deepEqual(migrateProjectData({ ...legacy, drawing: null, items: [] }).drawings, [])
   })
 
   test('创建校验：未知字段、超长/错误类型、非法 JSON 返回中文 400 且不落盘', async () => {
@@ -378,7 +433,7 @@ describe('图说 CAD 白板后端 API', { concurrency: false }, () => {
     r = await getBoard(board.id, board.edit)
     assert.equal(r.json.project.title, board.project.title)
     assert.deepEqual(r.json.project.assets, [])
-    assert.equal(r.json.project.drawing, null)
+    assert.deepEqual(r.json.project.drawings, [])
     assert.deepEqual(await assetsOnDisk(dataDir, board.id), [])
     assert.deepEqual(await tmpEntries(dataDir), [])
   })
@@ -479,10 +534,19 @@ describe('图说 CAD 白板后端 API', { concurrency: false }, () => {
   })
 
   /* ---------------------------------- 4. 更新与持久化 ---------------------------------- */
-  test('PUT 更新 items 全类型与 view/title/description；重读、只读读取与重启后一致', async (t) => {
+  test('图纸内 PATCH items 全类型与 view，项目级 PATCH title/description；重读、只读读取与重启后一致', async (t) => {
     const board = await createBoard()
     const image = (await uploadAsset(board.id, 'image', '客厅.png', PNG_1PX, { token: board.edit, type: 'image/png' })).json.asset
     const video = (await uploadAsset(board.id, 'video', '现场.mp4', VIDEO_BYTES, { token: board.edit, type: 'video/mp4' })).json.asset
+    let r = await uploadDrawing(board.id, '一层平面图.dxf', DXF_BYTES, { token: board.edit })
+    assert.equal(r.res.status, 201, r.text)
+    const drawingId = r.json.drawing.id
+    assert.match(drawingId, /^d_[a-f0-9]{12}$/)
+
+    r = await putBoard(board.id, board.edit, { title: '客厅改造 · 第二轮', description: '更新后的描述' })
+    assert.equal(r.res.status, 200, r.text)
+    assert.equal(r.json.project.title, '客厅改造 · 第二轮')
+    assert.equal(r.json.project.description, '更新后的描述')
 
     const itemsPayload = [
       { id: 'it_img', type: 'image', x: 12.5, y: -30, title: '客厅效果图', body: '见附图', assetId: image.id, width: 248, color: 'clay', createdAt: '2026-12-19T02:00:00.000Z', extra: 'should-be-stripped' },
@@ -492,15 +556,16 @@ describe('图说 CAD 白板后端 API', { concurrency: false }, () => {
       { id: 'it_region', type: 'region', x: 320, y: 40, title: '入口范围', body: '暖色', color: 'sage', width: 200, opacity: 0.4, points: [{ x: 300, y: 0 }, { x: 400, y: 0 }, { x: 400, y: 80 }, { x: 300, y: 80 }], createdAt: '2026-12-19T02:00:00.000Z' }
     ]
     const view = { minX: -100.5, minY: -50, maxX: 900, maxY: 600 }
-    let r = await putBoard(board.id, board.edit, { title: '客厅改造 · 第二轮', description: '更新后的描述', items: itemsPayload, view })
+    r = await patchDrawing(board.id, board.edit, drawingId, { items: itemsPayload, view })
     assert.equal(r.res.status, 200, r.text)
     const updated = r.json.project
-    assert.equal(r.json.project.title, '客厅改造 · 第二轮')
+    assert.equal(updated.title, '客厅改造 · 第二轮')
     assert.equal(updated.description, '更新后的描述')
-    assert.deepEqual(updated.view, view)
+    assert.deepEqual(updated.drawings.find((drawing) => drawing.id === drawingId).view, view)
     assert.equal(updated.items.length, 5)
+    assert.ok(updated.items.every((item) => item.drawingId === drawingId))
     const [img, vid, note, pin, region] = updated.items
-    assert.deepEqual(img, { id: 'it_img', type: 'image', x: 12.5, y: -30, title: '客厅效果图', body: '见附图', createdAt: '2026-12-19T02:00:00.000Z', assetId: image.id, width: 248, color: 'clay' })
+    assert.deepEqual(img, { id: 'it_img', type: 'image', drawingId, x: 12.5, y: -30, title: '客厅效果图', body: '见附图', createdAt: '2026-12-19T02:00:00.000Z', assetId: image.id, width: 248, color: 'clay' })
     assert.equal('extra' in img, false, '未知条目字段应被剥离')
     assert.equal(vid.type, 'video')
     assert.equal(vid.assetId, video.id)
@@ -523,13 +588,11 @@ describe('图说 CAD 白板后端 API', { concurrency: false }, () => {
     assert.ok(!r.text.includes(board.edit), '更新响应不得包含 editToken')
     assert.ok(Date.parse(updated.updatedAt) > Date.parse(updated.createdAt), 'updatedAt 应晚于 createdAt')
 
-    // 重新读取：编辑视角一致
     const again = await getBoard(board.id, board.edit)
     assert.equal(again.res.status, 200)
     assert.deepEqual(again.json.project, updated)
     assert.ok(!again.text.includes(board.edit))
 
-    // 只读视角：除 role 与 shareToken 外一致，且不泄露任何令牌
     const shared = await getBoard(board.id, board.share)
     assert.equal(shared.json.project.role, 'view')
     assert.equal('shareToken' in shared.json.project, false)
@@ -537,7 +600,6 @@ describe('图说 CAD 白板后端 API', { concurrency: false }, () => {
     assert.ok(!shared.text.includes(board.share))
     assert.ok(!shared.text.includes(board.edit))
 
-    // 重新 createApp（模拟重启）后仍能读到相同数据、令牌继续有效
     const restarted = await startApp({ dataDir })
     t.after(() => stopServer(restarted.srv))
     let res = await fetch(`${restarted.origin}/api/projects/${board.id}?k=${encodeURIComponent(board.edit)}`)
@@ -549,29 +611,30 @@ describe('图说 CAD 白板后端 API', { concurrency: false }, () => {
     assert.equal(res.status, 200)
     assert.equal(parsed.json.project.role, 'view')
 
-    // PATCH 部分更新不触碰未提交字段；updatedAt 单调递增
     r = await putBoard(board.id, undefined, { title: '仅改标题' }, { method: 'PATCH', header: board.edit })
     assert.equal(r.res.status, 200, r.text)
     assert.equal(r.json.project.title, '仅改标题')
     assert.equal(r.json.project.description, '更新后的描述')
     assert.deepEqual(r.json.project.items, updated.items)
-    assert.deepEqual(r.json.project.view, view)
+    assert.deepEqual(r.json.project.drawings.find((drawing) => drawing.id === drawingId).view, view)
     const t1 = r.json.project.updatedAt
     assert.ok(Date.parse(t1) > Date.parse(updated.updatedAt))
-    r = await putBoard(board.id, board.edit, { view: null, description: '' })
+    r = await patchDrawing(board.id, board.edit, drawingId, { view: null })
     assert.equal(r.res.status, 200, r.text)
-    assert.equal(r.json.project.view, null)
-    assert.equal(r.json.project.description, '')
+    assert.equal(r.json.project.drawings.find((drawing) => drawing.id === drawingId).view, null)
     assert.deepEqual(r.json.project.items, updated.items)
     assert.ok(Date.parse(r.json.project.updatedAt) > Date.parse(t1))
   })
 
-  test('PUT 校验：字段白名单、条目引用/类型、数量与长度限制；失败不触碰落盘数据', async () => {
+  test('PATCH 校验：字段白名单、条目引用/类型、数量与长度限制；失败不触碰落盘数据', async () => {
     const board = await createBoard()
+    let r = await uploadDrawing(board.id, '校验底图.dxf', DXF_BYTES, { token: board.edit })
+    assert.equal(r.res.status, 201, r.text)
+    const drawingId = r.json.drawing.id
     const image = (await uploadAsset(board.id, 'image', 'img.png', PNG_1PX, { token: board.edit, type: 'image/png' })).json.asset
     const video = (await uploadAsset(board.id, 'video', 'vid.mp4', VIDEO_BYTES, { token: board.edit, type: 'video/mp4' })).json.asset
     const note = (id) => ({ id, type: 'note', x: 0, y: 0 })
-    let r = await putBoard(board.id, board.edit, {
+    r = await patchDrawing(board.id, board.edit, drawingId, {
       items: [{ id: 'n_base', type: 'note', x: 1, y: 2, title: '基准', body: '', createdAt: '2026-12-19T00:00:00.000Z' }],
       view: { minX: 0, minY: 0, maxX: 100, maxY: 100 }
     })
@@ -579,11 +642,29 @@ describe('图说 CAD 白板后端 API', { concurrency: false }, () => {
     const baseline = (await getBoard(board.id, board.edit)).json.project
     const baselineDisk = await fsp.readFile(path.join(dataDir, 'projects', board.id, 'project.json'), 'utf8')
 
-    const cases = [
+    const metaCases = [
       ['顶层未知字段 drawing', { drawing: {} }],
       ['顶层未知字段 role', { role: 'view' }],
       ['顶层未知字段 shareToken', { shareToken: 'x' }],
-      ['items 非数组', { items: {} }],
+      ['顶层 items 不接受（需走图纸接口）', { items: [] }],
+      ['顶层 view 不接受（需走图纸接口）', { view: null }],
+      ['title 过长', { title: '题'.repeat(121) }],
+      ['title 非字符串', { title: 7 }],
+      ['description 过长', { description: 'd'.repeat(2001) }],
+      ['description 非字符串', { description: ['a'] }],
+      ['顶层请求体为数组', []]
+    ]
+    for (const [label, body] of metaCases) {
+      const result = await putBoard(board.id, board.edit, body)
+      assert.equal(result.res.status, 400, `${label} 应为 400：${result.text}`)
+      assert.equal(typeof result.json?.message, 'string', `${label} 缺少 message`)
+      assert.match(result.json.message, HAN_RE, `${label}：${result.json.message}`)
+      assert.ok(!result.text.includes(board.edit), `${label} 错误响应不应回显令牌`)
+    }
+    r = await putBoard(board.id, board.edit, '{"title":', { raw: true })
+    assertJsonError(r, 400, /JSON/)
+
+    const itemCases = [
       ['条目类型非法', { items: [{ id: 'x1', type: 'sticker', x: 0, y: 0 }] }],
       ['条目不是对象', { items: ['note'] }],
       ['图片缺 assetId', { items: [{ id: 'x2', type: 'image', x: 0, y: 0 }] }],
@@ -614,41 +695,38 @@ describe('图说 CAD 白板后端 API', { concurrency: false }, () => {
       ['view 范围反转', { view: { minX: 10, minY: 0, maxX: 5, maxY: 10 } }],
       ['view 类型非法', { view: 'full' }],
       ['view 为数组', { view: [0, 0, 10, 10] }],
-      ['title 过长', { title: '题'.repeat(121) }],
-      ['title 非字符串', { title: 7 }],
-      ['description 过长', { description: 'd'.repeat(2001) }],
-      ['description 非字符串', { description: ['a'] }],
-      ['顶层请求体为数组', []]
+      ['图纸接口不接受 title', { title: '图纸接口不允许项目字段' }],
+      ['图纸接口不接受 items 非数组', { items: {} }]
     ]
-    for (const [label, body] of cases) {
-      const result = await putBoard(board.id, board.edit, body)
+    for (const [label, body] of itemCases) {
+      const result = await patchDrawing(board.id, board.edit, drawingId, body)
       assert.equal(result.res.status, 400, `${label} 应为 400：${result.text}`)
       assert.equal(typeof result.json?.message, 'string', `${label} 缺少 message`)
       assert.match(result.json.message, HAN_RE, `${label}：${result.json.message}`)
       assert.ok(!result.text.includes(board.edit), `${label} 错误响应不应回显令牌`)
     }
-    r = await putBoard(board.id, board.edit, '{"title":', { raw: true })
+    r = await patchDrawing(board.id, board.edit, drawingId, '{"items":', { raw: true })
     assertJsonError(r, 400, /JSON/)
 
-    // 所有失败均未改动内存/磁盘上的项目（连 updatedAt 也保持不变）
     const after = (await getBoard(board.id, board.edit)).json.project
     assert.deepEqual(after, baseline)
     assert.equal(await fsp.readFile(path.join(dataDir, 'projects', board.id, 'project.json'), 'utf8'), baselineDisk)
 
-    // 合法边界：零跨度 view 可接受；空补丁为成功 no-op 写
-    r = await putBoard(board.id, board.edit, { view: { minX: 5, minY: 5, maxX: 5, maxY: 5 } })
+    r = await patchDrawing(board.id, board.edit, drawingId, { view: { minX: 5, minY: 5, maxX: 5, maxY: 5 } })
     assert.equal(r.res.status, 200, r.text)
-    assert.deepEqual(r.json.project.view, { minX: 5, minY: 5, maxX: 5, maxY: 5 })
+    assert.deepEqual(r.json.project.drawings.find((drawing) => drawing.id === drawingId).view, { minX: 5, minY: 5, maxX: 5, maxY: 5 })
     r = await putBoard(board.id, board.edit, {})
     assert.equal(r.res.status, 200, r.text)
     assert.deepEqual(r.json.project.items, baseline.items)
     assert.equal(r.json.project.title, baseline.title)
 
-    // 标题允许清空（前端输入框清空时保存不应失败），空白会归一为空串
     r = await putBoard(board.id, board.edit, { title: '   ' })
     assert.equal(r.res.status, 200, r.text)
     assert.equal(r.json.project.title, '')
     assert.deepEqual(r.json.project.items, baseline.items)
+
+    r = await patchDrawing(board.id, board.edit, drawingId, {})
+    assert.equal(r.res.status, 400, '空图纸补丁应返回 400')
   })
 
   /* ---------------------------------- 5. 素材读取 ---------------------------------- */
@@ -715,29 +793,24 @@ describe('图说 CAD 白板后端 API', { concurrency: false }, () => {
   })
 
   /* ---------------------------------- 6. 图纸流程 ---------------------------------- */
-  test('DXF 首次上传保留已有内容；替换图纸清空 items/view、删除旧图纸素材与文件', async () => {
+  test('多图纸：上传第一张 / 第二张互不影响；按图纸保存 items/view；删除只清理该图纸', async () => {
     const board = await createBoard()
     const image = (await uploadAsset(board.id, 'image', '配图.png', PNG_1PX, { token: board.edit, type: 'image/png' })).json.asset
-    let r = await putBoard(board.id, board.edit, {
-      items: [{ id: 'n1', type: 'note', x: 1, y: 2, title: '留白', body: '确认一下', createdAt: '2026-12-19T00:00:00.000Z' }],
-      view: { minX: 0, minY: 0, maxX: 10, maxY: 10 }
-    })
-    assert.equal(r.res.status, 200, r.text)
-
-    // 首次上传 DXF：之前没有 drawing，items/view 应保留
-    r = await uploadDrawing(board.id, '一层平面图.DXF', DXF_BYTES, { token: board.edit, type: 'application/dxf' })
-    assert.equal(r.res.status, 200, r.text)
-    assert.deepEqual(Object.keys(r.json), ['project'])
+    let r = await uploadDrawing(board.id, '一层平面图.DXF', DXF_BYTES, { token: board.edit, type: 'application/dxf' })
+    assert.equal(r.res.status, 201, r.text)
+    assert.deepEqual(Object.keys(r.json).sort(), ['drawing', 'project'])
     let project = r.json.project
-    assert.match(project.drawing.assetId, ASSET_ID_RE)
-    assert.deepEqual(Object.keys(project.drawing).sort(), ['assetId', 'ext', 'name', 'size', 'uploadedAt'])
-    assert.equal(project.drawing.ext, 'dxf')
-    assert.equal(project.drawing.name, '一层平面图.DXF')
-    assert.equal(project.drawing.size, DXF_BYTES.length)
-    assert.ok(!Number.isNaN(Date.parse(project.drawing.uploadedAt)))
-    assert.equal(project.items.length, 1, '首次上传图纸不应清空已有白板内容')
-    assert.deepEqual(project.view, { minX: 0, minY: 0, maxX: 10, maxY: 10 })
-    const firstAsset = project.assets.find((a) => a.id === project.drawing.assetId)
+    const firstDrawing = r.json.drawing
+    assert.match(firstDrawing.id, /^d_[a-f0-9]{12}$/)
+    assert.deepEqual(Object.keys(firstDrawing).sort(), ['assetId', 'ext', 'id', 'name', 'size', 'uploadedAt', 'view'])
+    assert.equal(firstDrawing.ext, 'dxf')
+    assert.equal(firstDrawing.name, '一层平面图.DXF')
+    assert.equal(firstDrawing.size, DXF_BYTES.length)
+    assert.ok(!Number.isNaN(Date.parse(firstDrawing.uploadedAt)))
+    assert.equal(firstDrawing.view, null)
+    assert.equal(project.drawings.length, 1)
+    assert.equal(project.items.length, 0)
+    const firstAsset = project.assets.find((asset) => asset.id === firstDrawing.assetId)
     assert.equal(firstAsset.kind, 'drawing')
     assert.equal(firstAsset.mime, 'image/vnd.dxf')
     assert.equal(firstAsset.size, DXF_BYTES.length)
@@ -746,10 +819,8 @@ describe('图说 CAD 白板后端 API', { concurrency: false }, () => {
     assert.ok(!r.text.includes(dataDir))
     assert.ok(!r.text.includes('"file"'))
 
-    // 图纸原始字节可读取（只读令牌），支持 Range，带 nosniff
     let res = await fetch(apiUrl(`/api/projects/${board.id}/assets/${firstAsset.id}`, { k: board.share }))
     assert.equal(res.status, 200)
-    assert.equal(res.headers.get('content-type'), 'image/vnd.dxf')
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff')
     assert.deepEqual(Buffer.from(await res.arrayBuffer()), DXF_BYTES)
     res = await fetch(apiUrl(`/api/projects/${board.id}/assets/${firstAsset.id}`, { k: board.edit }), { headers: { Range: 'bytes=0-9' } })
@@ -757,68 +828,82 @@ describe('图说 CAD 白板后端 API', { concurrency: false }, () => {
     assert.deepEqual(Buffer.from(await res.arrayBuffer()), DXF_BYTES.subarray(0, 10))
 
     const diskBefore = await storedProject(dataDir, board.id)
-    const oldFile = diskBefore.assets.find((a) => a.id === firstAsset.id).file
+    const oldFile = diskBefore.assets.find((asset) => asset.id === firstAsset.id).file
     assert.match(oldFile, UUID_FILE_RE)
     const oldPath = path.join(assetDiskDir(dataDir, board.id), oldFile)
     assert.ok((await fsp.stat(oldPath)).isFile())
 
-    // 替换前重新往白板里加内容
-    r = await putBoard(board.id, board.edit, {
-      items: [
-        { id: 'n1', type: 'note', x: 1, y: 2, title: '留白', body: '确认一下', createdAt: '2026-12-19T00:00:00.000Z' },
-        { id: 'img1', type: 'image', x: 30, y: 40, title: '配图', body: '', assetId: image.id, width: 248, createdAt: '2026-12-19T00:00:00.000Z' }
-      ],
-      view: { minX: 1, minY: 2, maxX: 30, maxY: 40 }
+    r = await patchDrawing(board.id, board.edit, firstDrawing.id, {
+      items: [{ id: 'n1', type: 'note', x: 1, y: 2, title: '留白', body: '确认一下', createdAt: '2026-12-19T00:00:00.000Z' }],
+      view: { minX: 0, minY: 0, maxX: 10, maxY: 10 }
     })
     assert.equal(r.res.status, 200, r.text)
-    assert.equal(r.json.project.items.length, 2)
+    project = r.json.project
+    assert.equal(project.items.length, 1)
+    assert.equal(project.items[0].drawingId, firstDrawing.id)
+    assert.deepEqual(project.drawings[0].view, { minX: 0, minY: 0, maxX: 10, maxY: 10 })
 
-    // 替换为 DWG：清空 items 与 view，旧 drawing 素材及文件被移除，图片素材保留
-    r = await uploadDrawing(board.id, '一层平面图_改.DWG', DWG_BYTES, { token: board.edit, type: 'application/acad' })
+    r = await uploadDrawing(board.id, '二层平面图.DWG', DWG_BYTES, { token: board.edit, type: 'application/acad' })
+    assert.equal(r.res.status, 201, r.text)
+    project = r.json.project
+    const secondDrawing = r.json.drawing
+    assert.equal(project.drawings.length, 2)
+    assert.notEqual(secondDrawing.id, firstDrawing.id)
+    assert.equal(secondDrawing.view, null)
+    assert.equal(project.items.length, 1, '添加第二张图纸不应清空第一张的批注')
+    assert.equal(project.items[0].drawingId, firstDrawing.id)
+    assert.deepEqual(project.drawings.find((drawing) => drawing.id === firstDrawing.id).view, { minX: 0, minY: 0, maxX: 10, maxY: 10 })
+    const secondAsset = project.assets.find((asset) => asset.id === secondDrawing.assetId)
+    assert.equal(secondAsset.kind, 'drawing')
+    assert.equal(secondAsset.mime, 'image/vnd.dwg')
+
+    r = await patchDrawing(board.id, board.edit, secondDrawing.id, { items: [{ id: 'n1', type: 'note', x: 0, y: 0 }] })
+    assertJsonError(r, 400, /不能和其他图纸重复/)
+
+    r = await patchDrawing(board.id, board.edit, secondDrawing.id, {
+      items: [{ id: 'n2', type: 'note', x: 5, y: 6, title: '二层备注' }],
+      view: { minX: 10, minY: 20, maxX: 30, maxY: 40 }
+    })
     assert.equal(r.res.status, 200, r.text)
     project = r.json.project
-    assert.equal(project.drawing.ext, 'dwg')
-    assert.equal(project.drawing.name, '一层平面图_改.DWG')
-    assert.equal(project.drawing.size, DWG_BYTES.length)
-    assert.notEqual(project.drawing.assetId, firstAsset.id)
-    assert.deepEqual(project.items, [])
-    assert.equal(project.view, null)
-    assert.equal(project.assets.length, 2)
-    assert.ok(!project.assets.some((a) => a.id === firstAsset.id))
-    assert.ok(project.assets.some((a) => a.id === image.id && a.kind === 'image'), '图片素材应保留')
-    const newAsset = project.assets.find((a) => a.id === project.drawing.assetId)
-    assert.equal(newAsset.kind, 'drawing')
-    assert.equal(newAsset.mime, 'image/vnd.dwg')
-    assert.ok(!r.text.includes(board.edit))
+    assert.equal(project.items.length, 2)
+    assert.deepEqual(project.items.map((item) => item.id).sort(), ['n1', 'n2'])
+    assert.equal(project.items.find((item) => item.id === 'n2').drawingId, secondDrawing.id)
 
+    r = await deleteDrawing(board.id, board.edit, firstDrawing.id)
+    assert.equal(r.res.status, 200, r.text)
+    project = r.json.project
+    assert.equal(project.drawings.length, 1)
+    assert.equal(project.drawings[0].id, secondDrawing.id)
+    assert.deepEqual(project.items.map((item) => item.id), ['n2'])
+    assert.equal(project.assets.some((asset) => asset.id === firstAsset.id), false)
+    assert.ok(project.assets.some((asset) => asset.id === image.id), '图片素材应保留')
+    assert.ok(project.assets.some((asset) => asset.id === secondAsset.id))
     await assert.rejects(fsp.stat(oldPath), /ENOENT/)
-    const filesAfter = await assetsOnDisk(dataDir, board.id)
-    assert.equal(filesAfter.length, 2)
-    assert.ok(!filesAfter.includes(oldFile))
-    const diskAfter = await storedProject(dataDir, board.id)
-    assert.equal(diskAfter.assets.length, 2)
-    const newDiskAsset = diskAfter.assets.find((a) => a.id === newAsset.id)
-    assert.deepEqual(await fsp.readFile(path.join(assetDiskDir(dataDir, board.id), newDiskAsset.file)), DWG_BYTES)
-    assert.deepEqual(await tmpEntries(dataDir), [])
-
-    // 旧图纸不可再访问；新图纸可读；分享读取结果一致
-    res = await fetch(apiUrl(`/api/projects/${board.id}/assets/${firstAsset.id}`, { k: board.share }))
-    assertJsonError(await readJson(res), 404)
-    res = await fetch(apiUrl(`/api/projects/${board.id}/assets/${newAsset.id}`, { k: board.share }))
+    res = await fetch(apiUrl(`/api/projects/${board.id}/assets/${secondAsset.id}`, { k: board.share }))
     assert.equal(res.status, 200)
     assert.deepEqual(Buffer.from(await res.arrayBuffer()), DWG_BYTES)
     const shared = await getBoard(board.id, board.share)
     assert.equal(shared.json.project.role, 'view')
     assert.equal('shareToken' in shared.json.project, false)
-    assert.equal(shared.json.project.drawing.assetId, newAsset.id)
-    assert.deepEqual(shared.json.project.items, [])
+    assert.equal(shared.json.project.drawings.length, 1)
+    assert.equal(shared.json.project.drawings[0].id, secondDrawing.id)
+    assert.deepEqual(shared.json.project.items.map((item) => item.id), ['n2'])
+
+    r = await deleteDrawing(board.id, board.edit, secondDrawing.id)
+    assert.equal(r.res.status, 200, r.text)
+    assert.deepEqual(r.json.project.drawings, [])
+    assert.deepEqual(r.json.project.items, [])
+    r = await deleteDrawing(board.id, board.edit, secondDrawing.id)
+    assertJsonError(r, 404)
+    assert.deepEqual(await tmpEntries(dataDir), [])
   })
 
-  test('上传图纸的权限与校验：只读/无令牌/格式/缺文件被拒，不破坏现有 drawing', async () => {
+  test('上传图纸的权限与校验：只读 / 无令牌 / 格式 / 缺文件被拒，不破坏现有 drawings', async () => {
     const board = await createBoard()
     let r = await uploadDrawing(board.id, '原始.dxf', DXF_BYTES, { token: board.edit })
-    assert.equal(r.res.status, 200, r.text)
-    const original = r.json.project.drawing
+    assert.equal(r.res.status, 201, r.text)
+    const original = r.json.drawing
     const originalPath = `/api/projects/${board.id}/assets/${original.assetId}`
 
     for (const [name, bytes] of [['说明.txt', Buffer.from('hello')], ['方案.pdf', Buffer.from('%PDF-1.4')], ['noextension', Buffer.from('x')]]) {
@@ -839,26 +924,27 @@ describe('图说 CAD 白板后端 API', { concurrency: false }, () => {
     assertJsonError(r, 403)
 
     r = await getBoard(board.id, board.edit)
-    assert.deepEqual(r.json.project.drawing, original)
+    assert.deepEqual(r.json.project.drawings, [original])
     assert.equal(r.json.project.assets.length, 1)
     let res = await fetch(apiUrl(originalPath, { k: board.share }))
     assert.equal(res.status, 200)
     assert.deepEqual(Buffer.from(await res.arrayBuffer()), DXF_BYTES)
     assert.deepEqual(await tmpEntries(dataDir), [])
 
-    // 请求头鉴权上传替换图纸，旧文件被清理
     const oldFile = (await storedProject(dataDir, board.id)).assets[0].file
-    r = await uploadDrawing(board.id, '替换图纸.dwg', DWG_BYTES, { header: board.edit, type: 'application/acad' })
-    assert.equal(r.res.status, 200, r.text)
-    assert.equal(r.json.project.drawing.ext, 'dwg')
-    assert.notEqual(r.json.project.drawing.assetId, original.assetId)
-    assert.equal(r.json.project.assets.length, 1)
-    await assert.rejects(fsp.stat(path.join(assetDiskDir(dataDir, board.id), oldFile)), /ENOENT/)
-    res = await fetch(apiUrl(`/api/projects/${board.id}/assets/${r.json.project.drawing.assetId}`, { k: board.share }))
+    r = await uploadDrawing(board.id, '第二张图纸.dwg', DWG_BYTES, { header: board.edit, type: 'application/acad' })
+    assert.equal(r.res.status, 201, r.text)
+    assert.equal(r.json.project.drawings.length, 2)
+    assert.notEqual(r.json.drawing.assetId, original.assetId)
+    assert.ok(r.json.project.drawings.some((drawing) => drawing.assetId === original.assetId), '添加图纸不应替换旧图纸')
+    assert.equal(r.json.project.assets.length, 2)
+    assert.ok((await fsp.stat(path.join(assetDiskDir(dataDir, board.id), oldFile))).isFile())
+    res = await fetch(apiUrl(`/api/projects/${board.id}/assets/${r.json.drawing.assetId}`, { k: board.share }))
     assert.equal(res.status, 200)
     assert.deepEqual(Buffer.from(await res.arrayBuffer()), DWG_BYTES)
     res = await fetch(apiUrl(originalPath, { k: board.share }))
-    assertJsonError(await readJson(res), 404)
+    assert.equal(res.status, 200)
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()), DXF_BYTES)
   })
 
   /* ---------------------------------- 7. 大小限制 ---------------------------------- */
@@ -894,14 +980,14 @@ describe('图说 CAD 白板后端 API', { concurrency: false }, () => {
 
     form = new FormData()
     form.append('file', new Blob([big], { type: 'application/dxf' }), 'big.dxf')
-    r = await postForm(`/api/projects/${id}/drawing?k=${encodeURIComponent(edit)}`, form)
+    r = await postForm(`/api/projects/${id}/drawings?k=${encodeURIComponent(edit)}`, form)
     assertJsonError(r, 413, /不能超过|过大/)
     assert.deepEqual(await fsp.readdir(path.join(limitedRoot, 'tmp')), [])
 
     let res = await fetch(`${origin}/api/projects/${id}?k=${encodeURIComponent(edit)}`)
     let state = await res.json()
     assert.deepEqual(state.project.assets, [])
-    assert.equal(state.project.drawing, null)
+    assert.deepEqual(state.project.drawings, [])
 
     form = new FormData()
     form.append('file', new Blob([PNG_1PX], { type: 'image/png' }), 'ok.png')
@@ -995,7 +1081,7 @@ describe('图说 CAD 白板后端 API', { concurrency: false }, () => {
     let res = await fetch(`${origin}/api/health`)
     assert.equal(res.status, 200, 'health should stay reachable without login')
     res = await fetch(`${origin}/api/auth/status`)
-    assert.deepEqual(await res.json(), { authEnabled: true, authenticated: false, account: null, feishuEnabled: false })
+    assert.deepEqual(await res.json(), { authEnabled: true, authenticated: false, account: null, feishuEnabled: false, smsEnabled: false })
 
     res = await fetch(`${origin}/api/projects`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: '需要登录' })

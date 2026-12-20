@@ -64,6 +64,7 @@ function ClientEditor({ client, projects, onClose, onSaved }: ClientEditorProps)
   const editing = !!client
   const [displayName, setDisplayName] = useState(client?.displayName ?? '')
   const [username, setUsername] = useState(client?.username ?? '')
+  const [phone, setPhone] = useState(client?.phone ?? '')
   const [organization, setOrganization] = useState(client?.organization ?? '')
   const [password, setPassword] = useState('')
   const [projectIds, setProjectIds] = useState<string[]>(() => {
@@ -86,6 +87,7 @@ function ClientEditor({ client, projects, onClose, onSaved }: ClientEditorProps)
       if (editing) {
         const response = await updateClientAccount(client.id, {
           displayName: displayName.trim(),
+          phone: phone.trim(),
           organization: organization.trim(),
           projectIds
         })
@@ -94,6 +96,7 @@ function ClientEditor({ client, projects, onClose, onSaved }: ClientEditorProps)
         const response = await createClientAccount({
           username: username.trim(),
           displayName: displayName.trim(),
+          phone: phone.trim(),
           organization: organization.trim(),
           password: password.trim() || undefined,
           projectIds
@@ -124,13 +127,17 @@ function ClientEditor({ client, projects, onClose, onSaved }: ClientEditorProps)
         </header>
 
         <p className="modal-lead">
-          客户用这里设置的登录名和密码进入图说。只能看到下方勾选的项目，并且只可以查看和批注。
+          客户可以用手机号 + 短信验证码登录，也可以用登录名 + 密码备用登录。只能看到下方勾选的项目，并且只可以查看和批注。
         </p>
 
         <div className="admin-form-grid">
           <label className="admin-field">
             <span className="field-label">客户名称</span>
             <input className="text-input" value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="例如：华远设计 · 李工" maxLength={80} required autoFocus data-testid="client-display-name" />
+          </label>
+          <label className="admin-field">
+            <span className="field-label">手机号</span>
+            <input className="text-input" type="tel" inputMode="tel" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="11 位手机号，用于验证码登录" maxLength={20} required autoComplete="off" data-testid="client-phone" />
           </label>
           <label className="admin-field">
             <span className="field-label">单位 / 备注</span>
@@ -151,7 +158,7 @@ function ClientEditor({ client, projects, onClose, onSaved }: ClientEditorProps)
                 <input className="text-input" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="可留空，系统自动生成" maxLength={200} autoComplete="new-password" />
                 <button type="button" className="btn secondary" onClick={() => setPassword(randomPassword())}>生成</button>
               </span>
-              <small>至少 10 位；留空时由系统生成随机密码。</small>
+              <small>客户优先用手机验证码登录；密码可留空由系统生成，作为备用登录方式。</small>
             </label>
           ) : null}
         </div>
@@ -167,7 +174,7 @@ function ClientEditor({ client, projects, onClose, onSaved }: ClientEditorProps)
                   <input type="checkbox" checked={projectIds.includes(project.id)} onChange={() => toggleProject(project.id)} />
                   <span>
                     <strong>{project.title || '未命名图纸项目'}</strong>
-                    <small>{project.drawingName || '尚未上传图纸'} · {project.itemCount} 条批注</small>
+                    <small>{project.drawingCount ?? (project.drawingName ? 1 : 0)} 张图纸 · {project.itemCount} 条批注</small>
                   </span>
                 </label>
               ))}
@@ -199,7 +206,7 @@ interface CredentialsDialogProps {
 function CredentialsDialog({ title, account, password, onClose }: CredentialsDialogProps) {
   const [copied, setCopied] = useState(false)
   const loginUrl = `${window.location.origin}${withBase('/')}`
-  const bundle = `图说 · 设计沟通白板\n登录地址：${loginUrl}\n登录名：${account.username || ''}\n初始密码：${password}\n\n说明：登录后只能看到分配给你的项目，可以查看图纸并批注。`
+  const bundle = `图说 · 设计沟通白板\n登录地址：${loginUrl}\n手机号：${account.phone || ''}\n登录名：${account.username || ''}\n初始密码：${password}\n\n说明：在登录页输入手机号并获取短信验证码即可登录（也可以用登录名 + 密码）。登录后只能看到分配给你的项目，可以查看图纸并批注。`
 
   const copy = async () => {
     try {
@@ -223,9 +230,10 @@ function CredentialsDialog({ title, account, password, onClose }: CredentialsDia
             <X size={18} />
           </button>
         </header>
-        <p className="modal-lead">请把下面的登录信息发给客户。密码只显示这一次，关闭后无法再查看。</p>
+        <p className="modal-lead">请把下面的登录信息发给客户。客户通常只需要手机号 + 短信验证码；密码是备用登录方式，只显示这一次。</p>
         <div className="credential-box">
           <div><span>登录地址</span><code>{loginUrl}</code></div>
+          <div><span>手机号</span><code>{account.phone || '未填写'}</code></div>
           <div><span>登录名</span><code>{account.username}</code></div>
           <div><span>初始密码</span><code className="credential-password">{password}</code></div>
         </div>
@@ -456,7 +464,7 @@ export default function AdminPage() {
                           <h3>{client.displayName}</h3>
                           <span className={`status-pill${client.status === 'active' ? ' is-active' : ''}`}>{client.status === 'active' ? '可用' : '已停用'}</span>
                         </div>
-                        <p className="admin-card-sub">{client.organization || '未填写单位'} <i>·</i> 登录名 <code>{client.username}</code></p>
+                        <p className="admin-card-sub">{client.organization || '未填写单位'} <i>·</i> 手机号 <code>{client.phone || '未填'}</code> <i>·</i> 登录名 <code>{client.username}</code></p>
                         <div className="admin-card-meta"><Clock3 size={13} /> 最近登录：{shortDate(client.lastLoginAt)}</div>
                         <div className="admin-project-tags">
                           {names.length === 0 ? <span className="admin-no-project">还没有分配项目</span> : names.map((name) => <span key={name}>{name}</span>)}

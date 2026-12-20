@@ -4,6 +4,7 @@ import HomePage from './components/HomePage'
 import type { UploadUiState } from './components/HomePage'
 import Workspace from './components/Workspace'
 import AdminPage from './components/AdminPage'
+import PublicSharePage from './components/PublicSharePage'
 import { BrandMark, Wordmark } from './components/Logo'
 import { useAuth } from './auth'
 import {
@@ -17,7 +18,7 @@ import {
   uploadDrawing,
   withBase
 } from './api'
-import type { Project, Role } from './types'
+import type { Project } from './types'
 
 type RouteInfo = ReturnType<typeof getPathRole>
 
@@ -39,34 +40,21 @@ function ProjectGate({ route }: { route: RouteInfo }) {
     ;(async () => {
       if (route.kind === 'invalid' || !route.id) return
       let key = ''
-      let fallbackRole: Role = 'edit'
-      if (route.kind === 'share') {
-        key = route.key ?? ''
-        fallbackRole = 'view'
-        if (!key && !signedIn) {
-          if (!cancelled) setState({ status: 'error', error: '这个分享链接不完整：缺少查看钥匙。' })
-          return
+      const local = getLocalProject(route.id)
+      key = route.key || local?.editToken || ''
+      if (!key && !signedIn) {
+        if (!cancelled) {
+          setState({
+            status: 'error',
+            error: '这台设备上没有这个项目的编辑入口。可能清理过浏览器记录；请回到首页，或让分享者重新发你项目链接。'
+          })
         }
-      } else {
-        const local = getLocalProject(route.id)
-        key = route.key || local?.editToken || ''
-        if (!key && !signedIn) {
-          if (!cancelled) {
-            setState({
-              status: 'error',
-              error: '这台设备上没有这个项目的编辑入口。可能清理过浏览器记录；请回到首页，或让分享者重新发你只读链接。'
-            })
-          }
-          return
-        }
+        return
       }
       try {
         const response = await getProject(route.id, key)
         if (cancelled) return
-        const project: Project = {
-          ...response.project,
-          role: response.project.role ?? fallbackRole
-        }
+        const project: Project = response.project
         // A one-time owner recovery link (…/p/<id>?k=<editToken>) stores the
         // edit credential on this device and removes it from the address bar.
         if (route.kind === 'owner' && route.key) {
@@ -179,5 +167,17 @@ export default function App() {
   }
 
   if (route.kind === 'admin') return <AdminPage />
+  if (route.kind === 'publicShare') return <PublicSharePage token={route.token ?? ''} />
+  if (route.kind === 'legacyShare') {
+    return (
+      <div className="gate-screen is-error">
+        <Wordmark compact />
+        <span className="eyebrow">SHARE LINK RETIRED</span>
+        <h1>旧分享链接已失效</h1>
+        <p>请让项目负责人在图说里重新创建分享链接，再打开新的链接。</p>
+        <a href={withBase('/')} className="btn primary"><ArrowLeft size={16} /> 回到图说</a>
+      </div>
+    )
+  }
   return <ProjectGate route={route} />
 }

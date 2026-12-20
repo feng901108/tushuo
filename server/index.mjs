@@ -18,12 +18,15 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(HERE, '..')
 
 const PROJECT_ID_RE = /^p_[a-f0-9]{10}$/, ASSET_ID_RE = /^a_[a-f0-9]{16}$/
+const DRAWING_ID_RE = /^d_[a-f0-9]{12}$/, SHARE_ID_RE = /^s_[a-f0-9]{12}$/
+const SHARE_TOKEN_RE = /^sh_[A-Za-z0-9_-]{32,96}$/, DRAWINGS_MAX = 40
 const UUID_FILE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[a-z0-9]+$/i
 const DEFAULT_TITLE = '未命名白板', TITLE_MAX = 120, DESCRIPTION_MAX = 2000, ITEMS_MAX = 500
 const ITEM_ID_RE = /^[A-Za-z0-9_-]{1,64}$/, ITEM_TITLE_MAX = 200, ITEM_BODY_MAX = 4000, ITEM_WIDTH_MAX = 10000, REGION_MAX_POINTS = 400
 const POSTER_MAX = 1_000_000, POSTER_RE = /^data:image\/[a-z0-9.+-]+;base64,/i, COLOR_RE = /^[A-Za-z0-9_-]{1,32}$/
 const ITEM_TYPES = new Set(['image', 'video', 'note', 'pin', 'region'])
-const PATCH_FIELDS = new Set(['title', 'description', 'items', 'view']), CREATE_FIELDS = new Set(['title', 'description'])
+const PATCH_FIELDS = new Set(['title', 'description']), CREATE_FIELDS = new Set(['title', 'description'])
+const DRAWING_PATCH_FIELDS = new Set(['items', 'view'])
 const JSON_LIMIT = '10mb', DEFAULT_MAX_UPLOAD_MB = 300
 
 /** 按扩展名白名单推导 MIME，不信任客户端声明的类型。 */
@@ -55,6 +58,12 @@ const USERNAME_RE = /^[\p{L}\p{N}][\p{L}\p{N}._@-]{2,39}$/u
 const AUTH_FAILURE_WINDOW_MS = 10 * 60 * 1000
 const AUTH_MAX_FAILURES = 10
 const PASSWORD_MIN = 10
+const SMS_CODE_TTL_MS = 5 * 60 * 1000
+const SMS_RESEND_MS = 60 * 1000
+const SMS_PHONE_WINDOW_MS = 60 * 60 * 1000
+const SMS_PHONE_MAX_SENDS = 5
+const SMS_IP_MAX_SENDS = 20
+const SMS_VERIFY_MAX_ATTEMPTS = 5
 
 function loadAccessConfig() {
   const file = process.env.TUSHUO_ACCESS_CONFIG || path.join(HERE, 'access.json')
@@ -152,6 +161,7 @@ function publicAuthAccount(account, legacyAdmin = null) {
   return {
     id: account.id, kind: 'client', role: 'client', status: account.status,
     username: account.username, displayName: account.displayName || account.username,
+    phone: account.phone || '',
     organization: account.organization || '', projectIds: Array.isArray(account.projectIds) ? [...account.projectIds] : [],
     createdAt: account.createdAt || null, updatedAt: account.updatedAt || null, lastLoginAt: account.lastLoginAt || null
   }
@@ -252,6 +262,40 @@ function loadFeishuConfig() {
   return { appId, appSecret, redirectUri, apiBase, tenantKey: pick('TENANT_KEY') }
 }
 
+function normalizePhone(raw) {
+  let digits = String(raw ?? '').trim().replace(/[\s\-()]/g, '')
+  if (digits.startsWith('+86')) digits = digits.slice(3)
+  else if (digits.startsWith('86') && digits.length === 13) digits = digits.slice(2)
+  return /^1[3-9]\d{9}$/.test(digits) ? digits : ''
+}
+
+function loadSmsConfig() {
+  const file = process.env.TUSHUO_SMS_CONFIG || path.join(HERE, 'sms.json')
+  let fromFile = {}
+  if (fs.existsSync(file)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+      if (!isObject(parsed)) throw new Error('不是 JSON 对象')
+      fromFile = parsed
+    } catch (error) {
+      console.warn(`[tushuo] 短信登录配置无法读取：${error.message}`)
+      return null
+    }
+  }
+  const pick = (env, camel) => String(
+    process.env[`TUSHUO_SMS_${env}`] ?? process.env[`TENCENT_SMS_${env}`] ?? fromFile[camel] ?? fromFile[env] ?? ''
+  ).trim()
+  const cfg = {
+    secretId: pick('SECRET_ID', 'secretId'),
+    secretKey: pick('SECRET_KEY', 'secretKey'),
+    region: pick('REGION', 'region') || 'ap-guangzhou',
+    sdkAppId: pick('SDK_APP_ID', 'sdkAppId') || pick('APP_ID', 'appId'),
+    signName: pick('SIGN_NAME', 'signName'),
+    templateId: pick('TEMPLATE_ID', 'templateId')
+  }
+  return cfg.secretId && cfg.secretKey && cfg.sdkAppId && cfg.signName && cfg.templateId ? cfg : null
+}
+
 function sanitizeNextPath(raw) {
   if (typeof raw !== 'string') return '/'
   const value = raw.trim()
@@ -323,7 +367,7 @@ function sanitizeView(value) {
   return { minX, minY, maxX, maxY }
 }
 
-function sanitizeItem(raw, index, assetsById, nowIso, seenIds) {
+function sanitizeItem(raw, index, assetsById, nowIso, seenIds, drawingId) {
   const label = `第 ${index + 1} 个白板条目`
   if (!isObject(raw)) fail(400, `${label}必须为对象`)
   if (typeof raw.id !== 'string' || !ITEM_ID_RE.test(raw.id)) fail(400, `${label}的 id 不合法`)
@@ -338,7 +382,7 @@ function sanitizeItem(raw, index, assetsById, nowIso, seenIds) {
     if (typeof raw.createdAt !== 'string' || raw.createdAt.length > 64 || Number.isNaN(Date.parse(raw.createdAt))) fail(400, `${label}的 createdAt 必须为合法的时间字符串`)
     createdAt = raw.createdAt
   }
-  const item = { id: raw.id, type: raw.type, x: raw.x, y: raw.y, title, body, createdAt }
+  const item = { id: raw.id, type: raw.type, drawingId, x: raw.x, y: raw.y, title, body, createdAt }
   if (raw.type === 'image' || raw.type === 'video') {
     const noun = raw.type === 'image' ? '图片' : '视频'
     if (typeof raw.assetId !== 'string' || !ASSET_ID_RE.test(raw.assetId)) fail(400, `${label}必须通过 assetId 关联已上传的${noun}素材`)
@@ -378,12 +422,65 @@ function sanitizeItem(raw, index, assetsById, nowIso, seenIds) {
   return item
 }
 
-function sanitizeItems(value, assets, nowIso = new Date().toISOString()) {
+function sanitizeItems(value, assets, drawingId, nowIso = new Date().toISOString()) {
   if (!Array.isArray(value)) fail(400, 'items 必须为数组')
   if (value.length > ITEMS_MAX) fail(400, `白板条目最多 ${ITEMS_MAX} 个`)
   const assetsById = new Map(assets.map((asset) => [asset.id, asset]))
   const seenIds = new Set()
-  return value.map((raw, index) => sanitizeItem(raw, index, assetsById, nowIso, seenIds))
+  return value.map((raw, index) => sanitizeItem(raw, index, assetsById, nowIso, seenIds, drawingId))
+}
+
+function newDrawingId(usedIds = new Set()) {
+  let id = ''
+  do { id = `d_${crypto.randomBytes(6).toString('hex')}` } while (usedIds.has(id))
+  return id
+}
+
+function legacyDrawingId(assetId, usedIds = new Set()) {
+  const fromAsset = typeof assetId === 'string' ? `d_${assetId.replace(/^a_/, '').slice(0, 12).toLowerCase()}` : ''
+  if (DRAWING_ID_RE.test(fromAsset) && !usedIds.has(fromAsset)) return fromAsset
+  return newDrawingId(usedIds)
+}
+
+/**
+ * schema v1 的项目只有一张 `drawing` 和项目级 `view`。
+ * v2 把图纸收进 `drawings[]`，每个 drawing 保存自己的 view，items 用 drawingId 归属到图纸。
+ * 旧数据的首张图纸直接变成第一张 drawing；返回新对象，不改调用方的原始对象。
+ */
+export function migrateProjectData(input) {
+  if (!isObject(input)) return input
+  const project = { ...input }
+  project.shares = Array.isArray(project.shares) ? project.shares : []
+  if (!Array.isArray(project.drawings)) {
+    const legacy = isObject(project.drawing) ? project.drawing : null
+    const used = new Set()
+    const drawings = []
+    if (legacy && typeof legacy.assetId === 'string') {
+      drawings.push({
+        id: legacyDrawingId(legacy.assetId, used),
+        assetId: legacy.assetId, name: legacy.name || '未命名图纸', ext: legacy.ext || '',
+        size: Number.isFinite(legacy.size) ? legacy.size : 0,
+        uploadedAt: legacy.uploadedAt || project.updatedAt || new Date().toISOString(),
+        view: isObject(project.view) ? project.view : null
+      })
+    }
+    const firstId = drawings[0]?.id
+    const items = Array.isArray(project.items) ? project.items : []
+    project.drawings = drawings
+    project.items = items.map((item) => ({
+      ...item,
+      ...(firstId && !DRAWING_ID_RE.test(String(item?.drawingId || '')) ? { drawingId: firstId } : {})
+    }))
+    delete project.drawing
+    delete project.view
+  }
+  // Defensive: partial v2 records may miss view / shares.
+  project.drawings = project.drawings.map((drawing) => ({
+    ...drawing,
+    ...(isObject(drawing) && drawing.view === undefined ? { view: null } : {})
+  }))
+  project.schemaVersion = 2
+  return project
 }
 
 function parseCreateInput(body) {
@@ -399,11 +496,19 @@ function parseCreateInput(body) {
 function parsePatch(body, project) {
   if (!isObject(body)) fail(400, '请求体必须为 JSON 对象')
   const unknown = Object.keys(body).filter((key) => !PATCH_FIELDS.has(key))
-  if (unknown.length > 0) fail(400, `不支持修改的字段：${unknown.join('、')}（仅允许 title、description、items、view）`)
+  if (unknown.length > 0) fail(400, `不支持修改的字段：${unknown.join('、')}（仅允许 title、description）`)
   const next = {}
   if (body.title !== undefined) next.title = checkText(body.title, '标题', TITLE_MAX, { trim: true })
   if (body.description !== undefined) next.description = checkText(body.description, '描述', DESCRIPTION_MAX)
-  if (body.items !== undefined) next.items = sanitizeItems(body.items, project.assets)
+  return next
+}
+
+function parseDrawingPatch(body, project, drawing) {
+  if (!isObject(body)) fail(400, '请求体必须为 JSON 对象')
+  const unknown = Object.keys(body).filter((key) => !DRAWING_PATCH_FIELDS.has(key))
+  if (unknown.length > 0) fail(400, `不支持修改的字段：${unknown.join('、')}（图纸仅允许 items、view）`)
+  const next = {}
+  if (body.items !== undefined) next.items = sanitizeItems(body.items, project.assets, drawing.id)
   if (body.view !== undefined) next.view = sanitizeView(body.view)
   return next
 }
@@ -416,8 +521,9 @@ function publicAsset(asset) {
 function publicProject(project, role) {
   const view = {
     id: project.id, title: project.title, description: project.description,
-    createdAt: project.createdAt, updatedAt: project.updatedAt, drawing: project.drawing,
-    items: project.items, view: project.view, assets: project.assets.map(publicAsset), role
+    createdAt: project.createdAt, updatedAt: project.updatedAt,
+    drawings: project.drawings || [], items: project.items,
+    assets: project.assets.map(publicAsset), role
   }
   if (role === 'edit') view.shareToken = project.shareToken
   return view
@@ -432,6 +538,7 @@ function touch(project) {
 export function createApp(options = {}) {
   const accessConfig = options.accessConfig !== undefined ? options.accessConfig : loadAccessConfig()
   const accessFailures = new Map()
+  const shareFailures = new Map()
   const envMb = Number(process.env.MAX_UPLOAD_MB)
   const requestedBytes = options.maxUploadBytes ?? (Number.isFinite(envMb) && envMb > 0 ? envMb : DEFAULT_MAX_UPLOAD_MB) * 1024 * 1024
   const maxUploadBytes = Number.isFinite(requestedBytes) && requestedBytes > 0 ? Math.floor(requestedBytes) : DEFAULT_MAX_UPLOAD_MB * 1024 * 1024
@@ -466,6 +573,7 @@ export function createApp(options = {}) {
     : (Number.isFinite(accountsStore?.sessionDays) && accountsStore.sessionDays > 0 ? accountsStore.sessionDays : 14)
   let feishuConfig = options.feishuConfig !== undefined ? options.feishuConfig : loadFeishuConfig()
   if (!authEnabled) feishuConfig = null
+  const smsConfig = authEnabled ? (options.smsConfig !== undefined ? options.smsConfig : loadSmsConfig()) : null
   let accountsWriteTail = Promise.resolve()
   function withAccountsLock(task) {
     const run = accountsWriteTail.then(task, task)
@@ -497,7 +605,7 @@ export function createApp(options = {}) {
     try {
       const data = JSON.parse(raw)
       if (!isObject(data) || !Array.isArray(data.assets) || !Array.isArray(data.items)) throw new Error('bad shape')
-      return data
+      return migrateProjectData(data)
     } catch {
       throw new HttpError(500, '项目数据损坏，无法读取')
     }
@@ -638,9 +746,84 @@ export function createApp(options = {}) {
     return {
       id: project.id, title: project.title, description: project.description || '',
       createdAt: project.createdAt, updatedAt: project.updatedAt,
-      drawingName: project.drawing?.name || null, itemCount: project.items?.length || 0,
+      drawingCount: project.drawings?.length || 0,
+      drawingName: project.drawings?.[0]?.name || null,
+      itemCount: project.items?.length || 0,
       role
     }
+  }
+
+  /* ------------------------- 外部分享链接（公开只读） ------------------------- */
+  function shareExpired(share) {
+    return !!share.expiresAt && Date.parse(share.expiresAt) <= Date.now()
+  }
+
+  function publicShareSummary(share) {
+    return {
+      id: share.id, label: share.label || '分享链接', token: share.token,
+      hasPassword: !!share.passwordHash, expiresAt: share.expiresAt || null,
+      createdAt: share.createdAt, createdBy: share.createdBy || '',
+      expired: shareExpired(share)
+    }
+  }
+
+  function shareUnlockCookieName(share) {
+    return `tushuo_share_${share.id}`
+  }
+
+  function shareUnlockToken(share) {
+    const expiry = share.expiresAt ? Date.parse(share.expiresAt) : Number.POSITIVE_INFINITY
+    const expires = Math.floor(Math.min(Date.now() + 12 * 3600 * 1000, expiry))
+    const payload = `${share.id}.${expires}`
+    return `${payload}.${hmacBase64(sessionSecret, `tushuo-share-unlock-v1:${payload}`)}`
+  }
+
+  function shareUnlocked(req, share) {
+    if (!share.passwordHash) return true
+    const raw = readCookie(req, shareUnlockCookieName(share))
+    const parts = raw.split('.')
+    if (parts.length !== 3) return false
+    const payload = `${parts[0]}.${parts[1]}`
+    if (parts[0] !== share.id || !Number.isFinite(Number(parts[1])) || Number(parts[1]) <= Date.now()) return false
+    return tokenMatches(parts[2], hmacBase64(sessionSecret, `tushuo-share-unlock-v1:${payload}`))
+  }
+
+  async function findShareByToken(token) {
+    if (typeof token !== 'string' || !SHARE_TOKEN_RE.test(token)) return null
+    const projects = await loadAllProjects()
+    for (const project of projects) {
+      const share = (project.shares || []).find((entry) => entry.token === token)
+      if (share) return { project, share }
+    }
+    return null
+  }
+
+  function sharePayload(project, share) {
+    return {
+      requiresPassword: false,
+      label: share.label || '分享链接',
+      expiresAt: share.expiresAt || null,
+      project: publicProject(project, 'view')
+    }
+  }
+
+  async function sendProjectAsset(req, res, next, project, assetId) {
+    if (!ASSET_ID_RE.test(assetId)) throw new HttpError(404, '素材不存在')
+    const asset = project.assets.find((entry) => entry.id === assetId)
+    if (!asset) throw new HttpError(404, '素材不存在')
+    const absPath = assetDiskPath(project.id, asset)
+    const exists = await fsp.stat(absPath).then((st) => st.isFile(), (err) => { if (err.code === 'ENOENT') return false; throw err })
+    if (!exists) throw new HttpError(404, '素材文件不存在')
+    res.setHeader('Content-Type', asset.mime || 'application/octet-stream')
+    res.setHeader('Cache-Control', 'private, max-age=3600')
+    res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(asset.name || asset.id)}`)
+    // sendFile 原生支持 Range / HEAD；UUID 文件名无用户输入成分。
+    res.sendFile(absPath, { dotfiles: 'deny', cacheControl: false, acceptRanges: true }, (err) => {
+      if (!err) return
+      if (res.headersSent) return res.destroy()
+      if (err.code === 'ENOENT' || err.status === 404) return next(new HttpError(404, '素材文件不存在'))
+      next(err)
+    })
   }
   // 上传先落到 dataDir/tmp，业务校验通过后再 rename 到 assets/。
   const upload = multer({
@@ -666,6 +849,85 @@ export function createApp(options = {}) {
   const authJson = express.json({ limit: '16kb', strict: true })
   const feishuEnabled = !!(authEnabled && feishuConfig?.appId && feishuConfig?.appSecret &&
     feishuConfig?.redirectUri && feishuConfig?.apiBase)
+  const smsEnabled = !!(authEnabled && smsConfig?.secretId && smsConfig?.secretKey &&
+    smsConfig?.sdkAppId && smsConfig?.signName && smsConfig?.templateId)
+  const smsCodes = new Map()
+  const smsPhoneSends = new Map()
+  const smsIpSends = new Map()
+
+  function pruneSmsSends(map, key, now) {
+    const list = (map.get(key) || []).filter((stamp) => now - stamp < SMS_PHONE_WINDOW_MS)
+    if (list.length > 0) map.set(key, list)
+    else map.delete(key)
+    return list
+  }
+
+  function smsCodeHash(phone, code) {
+    return hmacBase64(sessionSecret, `tushuo-sms-code-v1:${phone}:${code}`)
+  }
+
+  async function sendSmsCode(phone, code) {
+    if (typeof options.smsSend === 'function') {
+      await options.smsSend(phone, code)
+      return
+    }
+    if (!smsEnabled) throw new Error('短信服务尚未配置')
+    const cfg = smsConfig
+    const host = 'sms.tencentcloudapi.com'
+    const service = 'sms'
+    const action = 'SendSms'
+    const version = '2021-01-11'
+    const timestamp = Math.floor(Date.now() / 1000)
+    const date = new Date(timestamp * 1000).toISOString().slice(0, 10)
+    const payload = JSON.stringify({
+      PhoneNumberSet: [`+86${phone}`],
+      SmsSdkAppId: cfg.sdkAppId,
+      SignName: cfg.signName,
+      TemplateId: cfg.templateId,
+      TemplateParamSet: [code]
+    })
+    const sha256Hex = (value) => crypto.createHash('sha256').update(value, 'utf8').digest('hex')
+    const hmac = (key, value) => crypto.createHmac('sha256', key).update(value, 'utf8').digest()
+    const contentType = 'application/json; charset=utf-8'
+    const canonicalHeaders = `content-type:${contentType}\nhost:${host}\nx-tc-action:${action.toLowerCase()}\n`
+    const signedHeaders = 'content-type;host;x-tc-action'
+    const canonicalRequest = ['POST', '/', '', canonicalHeaders, signedHeaders, sha256Hex(payload)].join('\n')
+    const credentialScope = `${date}/${service}/tc3_request`
+    const stringToSign = ['TC3-HMAC-SHA256', String(timestamp), credentialScope, sha256Hex(canonicalRequest)].join('\n')
+    const secretDate = hmac(`TC3${cfg.secretKey}`, date)
+    const secretService = hmac(secretDate, service)
+    const secretSigning = hmac(secretService, 'tc3_request')
+    const signature = crypto.createHmac('sha256', secretSigning).update(stringToSign, 'utf8').digest('hex')
+    const authorization = `TC3-HMAC-SHA256 Credential=${cfg.secretId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`
+    let response
+    try {
+      response = await fetch(`https://${host}`, {
+        method: 'POST',
+        headers: {
+          Authorization: authorization,
+          'Content-Type': contentType,
+          Host: host,
+          'X-TC-Action': action,
+          'X-TC-Timestamp': String(timestamp),
+          'X-TC-Version': version,
+          'X-TC-Region': cfg.region || 'ap-guangzhou'
+        },
+        body: payload,
+        signal: AbortSignal.timeout(10_000)
+      })
+    } catch (error) {
+      console.warn(`[tushuo] 腾讯云短信请求失败：${error.message}`)
+      throw new Error('短信发送失败')
+    }
+    let json
+    try { json = await response.json() } catch { throw new Error('短信响应不可解析') }
+    const result = json?.Response
+    const status = result?.SendStatusSet?.[0]
+    if (!response.ok || result?.Error || !status || status.Code !== 'Ok') {
+      console.warn(`[tushuo] 腾讯云短信发送未成功：${result?.Error?.Code || status?.Code || `HTTP ${response.status}`}`)
+      throw new Error('短信发送失败')
+    }
+  }
 
   function notePasswordFailure(req) {
     const key = accessClientKey(req)
@@ -748,7 +1010,8 @@ export function createApp(options = {}) {
       authEnabled,
       authenticated: authEnabled ? !!account : true,
       account: account ? publicAuthAccount(account, accessConfig) : null,
-      feishuEnabled
+      feishuEnabled,
+      smsEnabled
     })
   })
 
@@ -824,6 +1087,84 @@ export function createApp(options = {}) {
     res.redirect(302, verified.next)
   }))
 
+  app.post('/api/auth/sms/send', authJson, asyncHandler(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store')
+    if (!authEnabled) { res.json({ ok: true, authEnabled: false }); return }
+    if (!smsEnabled) throw new HttpError(503, '短信登录尚未配置，请使用账号密码登录')
+    const phone = normalizePhone(isObject(req.body) ? req.body.phone : '')
+    if (!phone) throw new HttpError(400, '请输入正确的 11 位手机号')
+    const account = accountsStore.accounts.find((entry) => entry.kind === 'client' && entry.phone === phone)
+    if (!account) throw new HttpError(404, '这个手机号还没有开通客户账号，请联系项目负责人')
+    if (account.status !== 'active') throw new HttpError(403, '客户账号已停用，请联系项目负责人')
+    const now = Date.now()
+    const existing = smsCodes.get(phone)
+    if (existing && now - existing.sentAt < SMS_RESEND_MS) {
+      const retryAfterSeconds = Math.ceil((SMS_RESEND_MS - (now - existing.sentAt)) / 1000)
+      res.status(429).json({ message: `请 ${retryAfterSeconds} 秒后再获取验证码`, retryAfterSeconds })
+      return
+    }
+    const phoneSends = pruneSmsSends(smsPhoneSends, phone, now)
+    if (phoneSends.length >= SMS_PHONE_MAX_SENDS) {
+      res.status(429).json({ message: '这个手机号获取验证码太频繁，请稍后再试' })
+      return
+    }
+    const ip = accessClientKey(req)
+    const ipSends = pruneSmsSends(smsIpSends, ip, now)
+    if (ipSends.length >= SMS_IP_MAX_SENDS) {
+      res.status(429).json({ message: '获取验证码太频繁，请稍后再试' })
+      return
+    }
+    const code = crypto.randomInt(0, 1_000_000).toString().padStart(6, '0')
+    smsCodes.set(phone, { hash: smsCodeHash(phone, code), expiresAt: now + SMS_CODE_TTL_MS, sentAt: now, attempts: 0 })
+    try {
+      await sendSmsCode(phone, code)
+    } catch (error) {
+      smsCodes.delete(phone)
+      console.warn(`[tushuo] 短信发送失败：${error.message}`)
+      throw new HttpError(503, '短信发送失败，请稍后重试或使用账号密码登录')
+    }
+    phoneSends.push(now); smsPhoneSends.set(phone, phoneSends)
+    ipSends.push(now); smsIpSends.set(ip, ipSends)
+    res.json({ ok: true, expiresInSeconds: Math.round(SMS_CODE_TTL_MS / 1000), retryAfterSeconds: Math.round(SMS_RESEND_MS / 1000) })
+  }))
+
+  app.post('/api/auth/sms/login', authJson, asyncHandler(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store')
+    if (!authEnabled) { res.json({ ok: true, authEnabled: false, authenticated: true }); return }
+    if (!smsEnabled) throw new HttpError(503, '短信登录尚未配置，请使用账号密码登录')
+    const phone = normalizePhone(isObject(req.body) ? req.body.phone : '')
+    const code = isObject(req.body) && typeof req.body.code === 'string' ? req.body.code.trim() : ''
+    if (!phone) throw new HttpError(400, '请输入正确的 11 位手机号')
+    if (!/^\d{6}$/.test(code)) throw new HttpError(400, '请输入 6 位短信验证码')
+    const entry = smsCodes.get(phone)
+    if (!entry || entry.expiresAt <= Date.now()) {
+      if (entry) smsCodes.delete(phone)
+      throw new HttpError(400, '验证码已过期，请重新获取')
+    }
+    if (entry.attempts >= SMS_VERIFY_MAX_ATTEMPTS) {
+      smsCodes.delete(phone)
+      throw new HttpError(429, '验证码尝试次数过多，请重新获取')
+    }
+    if (!tokenMatches(entry.hash, smsCodeHash(phone, code))) {
+      entry.attempts += 1
+      throw new HttpError(400, '验证码不正确')
+    }
+    smsCodes.delete(phone)
+    let account = accountsStore.accounts.find((item) => item.kind === 'client' && item.phone === phone)
+    if (!account) throw new HttpError(404, '手机号对应的客户账号不存在')
+    if (account.status !== 'active') throw new HttpError(403, '客户账号已停用，请联系项目负责人')
+    account = await withAccountsLock(async () => {
+      const fresh = accountsStore.accounts.find((item) => item.id === account.id)
+      if (!fresh || fresh.status !== 'active') throw new HttpError(403, '客户账号已停用，请联系项目负责人')
+      fresh.lastLoginAt = new Date().toISOString()
+      fresh.updatedAt = fresh.lastLoginAt
+      saveAccounts()
+      return fresh
+    })
+    res.setHeader('Set-Cookie', accessCookie(req, sessionTokenFor(sessionSecret, account.id, sessionVersionOf(account), sessionDays), Math.round(sessionDays * 86400)))
+    res.json({ ok: true, authEnabled: true, account: publicAuthAccount(account, accessConfig) })
+  }))
+
   app.post('/api/auth/login', authJson, async (req, res, next) => {
     try {
       res.setHeader('Cache-Control', 'no-store')
@@ -871,9 +1212,71 @@ export function createApp(options = {}) {
     res.setHeader('Set-Cookie', accessCookie(req, '', 0))
     res.json({ ok: true })
   })
+
+  /* --------------------------- 公开只读分享（无需登录） --------------------------- */
+  app.get('/api/public/shares/:token', asyncHandler(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store')
+    const found = await findShareByToken(req.params.token)
+    if (!found) throw new HttpError(404, '分享链接不存在或已被取消')
+    if (shareExpired(found.share)) {
+      res.status(410).json({ message: '分享链接已过期，请联系分享人重新获取' })
+      return
+    }
+    if (!shareUnlocked(req, found.share)) {
+      res.json({
+        requiresPassword: true,
+        label: found.share.label || '分享链接',
+        projectTitle: found.project.title || '未命名项目',
+        expiresAt: found.share.expiresAt || null
+      })
+      return
+    }
+    res.json(sharePayload(found.project, found.share))
+  }))
+
+  app.post('/api/public/shares/:token/unlock', authJson, asyncHandler(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store')
+    const found = await findShareByToken(req.params.token)
+    if (!found) throw new HttpError(404, '分享链接不存在或已被取消')
+    if (shareExpired(found.share)) {
+      res.status(410).json({ message: '分享链接已过期，请联系分享人重新获取' })
+      return
+    }
+    if (!found.share.passwordHash) return res.json(sharePayload(found.project, found.share))
+    const key = `${found.share.id}:${accessClientKey(req)}`
+    const now = Date.now()
+    const failures = shareFailures.get(key)
+    if (failures && failures.resetAt > now && failures.count >= AUTH_MAX_FAILURES) {
+      res.status(429).json({ message: '密码尝试次数过多，请稍后再试' })
+      return
+    }
+    const password = isObject(req.body) && typeof req.body.password === 'string' ? req.body.password : ''
+    const ok = password.length <= 200 && verifyAccessPassword(password, found.share.passwordHash)
+    if (!ok) {
+      if (failures && failures.resetAt > now) failures.count += 1
+      else shareFailures.set(key, { count: 1, resetAt: now + AUTH_FAILURE_WINDOW_MS })
+      res.status(401).json({ message: '查看密码不正确' })
+      return
+    }
+    shareFailures.delete(key)
+    const expiry = found.share.expiresAt ? Date.parse(found.share.expiresAt) : Number.POSITIVE_INFINITY
+    const maxAge = Math.max(1, Math.floor((Math.min(Date.now() + 12 * 3600 * 1000, expiry) - Date.now()) / 1000))
+    res.setHeader('Set-Cookie', cookieHeader(req, shareUnlockCookieName(found.share), shareUnlockToken(found.share), maxAge, `/api/public/shares/${found.share.token}`))
+    res.json(sharePayload(found.project, found.share))
+  }))
+
+  app.get('/api/public/shares/:token/assets/:assetId', asyncHandler(async (req, res, next) => {
+    const found = await findShareByToken(req.params.token)
+    if (!found) throw new HttpError(404, '分享链接不存在或已被取消')
+    if (shareExpired(found.share)) throw new HttpError(410, '分享链接已过期，请联系分享人重新获取')
+    if (!shareUnlocked(req, found.share)) throw new HttpError(401, '需要先输入查看密码')
+    await sendProjectAsset(req, res, next, found.project, req.params.assetId)
+  }))
+
   app.use('/api', (req, res, next) => {
     if (!authEnabled) return next()
     if (req.path.startsWith('/auth/')) return next()
+    if (req.path.startsWith('/public/')) return next()
     const account = resolveSessionAccount(req)
     if (account) {
       req.account = account
@@ -895,7 +1298,8 @@ export function createApp(options = {}) {
     if (!id) throw new HttpError(500, '创建项目失败，请稍后重试')
     const nowIso = new Date().toISOString()
     const record = {
-      id, title, description, createdAt: nowIso, updatedAt: nowIso, drawing: null, items: [], view: null, assets: [],
+      id, title, description, createdAt: nowIso, updatedAt: nowIso, schemaVersion: 2,
+      drawings: [], items: [], assets: [], shares: [],
       editToken: crypto.randomBytes(32).toString('base64url'), shareToken: crypto.randomBytes(32).toString('base64url')
     }
     try {
@@ -980,13 +1384,15 @@ export function createApp(options = {}) {
 
   app.post('/api/admin/clients', requireAdmin, jsonBody, asyncHandler(async (req, res) => {
     if (!isObject(req.body)) fail(400, '请求体必须为 JSON 对象')
-    const allowed = new Set(['username', 'displayName', 'organization', 'password', 'projectIds'])
+    const allowed = new Set(['username', 'displayName', 'phone', 'organization', 'password', 'projectIds'])
     const unknown = Object.keys(req.body).filter((key) => !allowed.has(key))
     if (unknown.length > 0) fail(400, `不支持的字段：${unknown.join('、')}`)
     const username = adminText(req.body.username, '登录名', 40, true).toLowerCase()
     if (!USERNAME_RE.test(username)) fail(400, '登录名需为 3–40 位字母、数字、中文或 . _ - @，且以字母、数字或中文开头')
     if (accessConfig && username === accessConfig.username.trim().toLowerCase()) fail(409, '登录名已被使用')
     const displayName = adminText(req.body.displayName, '客户名称', 80, true)
+    const phone = normalizePhone(req.body.phone)
+    if (!phone) fail(400, '请输入正确的 11 位客户手机号')
     const organization = adminText(req.body.organization, '单位 / 备注', 120) || ''
     const password = adminClientPassword(req.body)
     const projectIds = req.body.projectIds === undefined ? [] : adminProjectIds(req.body.projectIds)
@@ -995,10 +1401,13 @@ export function createApp(options = {}) {
       if (accountsStore.accounts.some((entry) => entry.kind === 'client' && entry.username === username)) {
         throw new HttpError(409, '登录名已被使用')
       }
+      if (accountsStore.accounts.some((entry) => entry.kind === 'client' && entry.phone === phone)) {
+        throw new HttpError(409, '手机号已被其他客户账号使用')
+      }
       const now = new Date().toISOString()
       account = {
         id: `u_${crypto.randomBytes(6).toString('hex')}`, kind: 'client', role: 'client', status: 'active',
-        username, displayName, organization, passwordHash: hashAccessPassword(password), projectIds,
+        username, displayName, phone, organization, passwordHash: hashAccessPassword(password), projectIds,
         createdAt: now, updatedAt: now, lastLoginAt: null, sessionVersion: 1
       }
       accountsStore.accounts.push(account)
@@ -1009,11 +1418,13 @@ export function createApp(options = {}) {
 
   app.patch('/api/admin/clients/:id', requireAdmin, jsonBody, asyncHandler(async (req, res) => {
     if (!isObject(req.body)) fail(400, '请求体必须为 JSON 对象')
-    const allowed = new Set(['displayName', 'organization', 'projectIds', 'status'])
+    const allowed = new Set(['displayName', 'phone', 'organization', 'projectIds', 'status'])
     const unknown = Object.keys(req.body).filter((key) => !allowed.has(key))
     if (unknown.length > 0) fail(400, `不支持的字段：${unknown.join('、')}`)
     if (Object.keys(req.body).length === 0) fail(400, '没有要修改的内容')
     const displayName = req.body.displayName === undefined ? undefined : adminText(req.body.displayName, '客户名称', 80, true)
+    const phone = req.body.phone === undefined ? undefined : normalizePhone(req.body.phone)
+    if (req.body.phone !== undefined && !phone) fail(400, '请输入正确的 11 位客户手机号')
     const organization = req.body.organization === undefined ? undefined : adminText(req.body.organization, '单位 / 备注', 120)
     const projectIds = req.body.projectIds === undefined ? undefined : adminProjectIds(req.body.projectIds)
     if (req.body.status !== undefined && req.body.status !== 'active' && req.body.status !== 'disabled') {
@@ -1023,7 +1434,11 @@ export function createApp(options = {}) {
     await withAccountsLock(async () => {
       account = accountsStore.accounts.find((entry) => entry.id === req.params.id && entry.kind === 'client')
       if (!account) throw new HttpError(404, '客户账号不存在')
+      if (phone !== undefined && accountsStore.accounts.some((entry) => entry.kind === 'client' && entry.id !== account.id && entry.phone === phone)) {
+        throw new HttpError(409, '手机号已被其他客户账号使用')
+      }
       if (displayName !== undefined) account.displayName = displayName
+      if (phone !== undefined) account.phone = phone
       if (organization !== undefined) account.organization = organization
       if (projectIds !== undefined) account.projectIds = projectIds
       if (req.body.status !== undefined && req.body.status !== account.status) {
@@ -1101,18 +1516,92 @@ export function createApp(options = {}) {
 
   /* ------------------------------- 修改白板 ------------------------------- */
   const updateHandler = asyncHandler(async (req, res) => {
-    if (req.role === 'comment' && isObject(req.body) &&
-        (req.body.title !== undefined || req.body.description !== undefined)) {
-      throw new HttpError(403, '客户账号只能查看和批注，不能修改项目信息')
-    }
     const { project } = await mutateProject(req.params.id, (fresh) => {
       const patch = parsePatch(req.body, fresh)
       Object.assign(fresh, patch)
     })
     res.json({ project: publicProject(project, req.role) })
   })
-  app.put('/api/projects/:id', loadAccess(true), jsonBody, updateHandler)
-  app.patch('/api/projects/:id', loadAccess(true), jsonBody, updateHandler)
+  app.put('/api/projects/:id', loadAccess(true), requireEditRole, jsonBody, updateHandler)
+  app.patch('/api/projects/:id', loadAccess(true), requireEditRole, jsonBody, updateHandler)
+
+  /* ------------------------------- 删除项目 ------------------------------- */
+  app.delete('/api/projects/:id', loadAccess(true), requireEditRole, asyncHandler(async (req, res) => {
+    const id = req.params.id
+    await withProjectLock(id, async () => {
+      const project = await loadProject(id)
+      if (!project) throw new HttpError(404, '项目不存在')
+      await fsp.rm(projectDir(id), { recursive: true, force: true })
+    })
+    await withAccountsLock(async () => {
+      let changed = false
+      for (const account of accountsStore.accounts) {
+        if (account.kind !== 'client' || !Array.isArray(account.projectIds) || !account.projectIds.includes(id)) continue
+        account.projectIds = account.projectIds.filter((projectId) => projectId !== id)
+        account.updatedAt = new Date().toISOString()
+        changed = true
+      }
+      if (changed) saveAccounts()
+    })
+    res.json({ ok: true })
+  }))
+
+  /* --------------------------- 分享链接管理（团队） --------------------------- */
+  app.get('/api/projects/:id/shares', loadAccess(false), requireEditRole, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store')
+    const shares = (req.project.shares || []).map(publicShareSummary)
+      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+    res.json({ shares })
+  })
+
+  app.post('/api/projects/:id/shares', loadAccess(true), requireEditRole, jsonBody, asyncHandler(async (req, res) => {
+    if (!isObject(req.body)) throw new HttpError(400, '请求体必须为 JSON 对象')
+    const allowed = new Set(['label', 'password', 'expiresAt'])
+    const unknown = Object.keys(req.body).filter((key) => !allowed.has(key))
+    if (unknown.length > 0) fail(400, `不支持的字段：${unknown.join('、')}`)
+    const rawLabel = req.body.label === undefined ? '分享链接' : req.body.label
+    if (typeof rawLabel !== 'string' || rawLabel.trim().length > 60) fail(400, '分享名称必须为不超过 60 字的字符串')
+    const label = rawLabel.trim() || '分享链接'
+    let passwordHash = null
+    if (req.body.password !== undefined && req.body.password !== null && req.body.password !== '') {
+      if (typeof req.body.password !== 'string' || req.body.password.length < 4 || req.body.password.length > 100) {
+        fail(400, '查看密码需为 4–100 位')
+      }
+      passwordHash = hashAccessPassword(req.body.password)
+    }
+    let expiresAt = null
+    if (req.body.expiresAt !== undefined && req.body.expiresAt !== null && req.body.expiresAt !== '') {
+      if (typeof req.body.expiresAt !== 'string') fail(400, '过期时间必须为 ISO 时间字符串')
+      const parsed = Date.parse(req.body.expiresAt)
+      if (!Number.isFinite(parsed)) fail(400, '过期时间格式不正确')
+      if (parsed <= Date.now() + 30_000) fail(400, '过期时间必须晚于当前时间')
+      expiresAt = new Date(parsed).toISOString()
+    }
+    const { result: share } = await mutateProject(req.params.id, (fresh) => {
+      let id = ''
+      do { id = `s_${crypto.randomBytes(6).toString('hex')}` } while ((fresh.shares || []).some((entry) => entry.id === id))
+      let token = ''
+      do { token = `sh_${crypto.randomBytes(24).toString('base64url')}` } while ((fresh.shares || []).some((entry) => entry.token === token))
+      const item = {
+        id, token, label, passwordHash, expiresAt,
+        createdAt: new Date().toISOString(),
+        createdBy: req.account?.displayName || req.account?.username || '团队成员'
+      }
+      fresh.shares = [...(fresh.shares || []), item]
+      return item
+    })
+    res.status(201).json({ share: publicShareSummary(share) })
+  }))
+
+  app.delete('/api/projects/:id/shares/:shareId', loadAccess(true), requireEditRole, asyncHandler(async (req, res) => {
+    if (!SHARE_ID_RE.test(req.params.shareId)) throw new HttpError(404, '分享链接不存在')
+    await mutateProject(req.params.id, (fresh) => {
+      const index = (fresh.shares || []).findIndex((entry) => entry.id === req.params.shareId)
+      if (index < 0) throw new HttpError(404, '分享链接不存在')
+      fresh.shares.splice(index, 1)
+    })
+    res.json({ ok: true })
+  }))
 
   /* --------------------------- 上传图片 / 视频素材 --------------------------- */
   app.post('/api/projects/:id/assets', loadAccess(true), uploadSingle, async (req, res, next) => {
@@ -1146,12 +1635,12 @@ export function createApp(options = {}) {
     }
   })
 
-  /* ------------------------------- 上传图纸 ------------------------------- */
+  /* ------------------------------- 图纸管理 ------------------------------- */
   function requireEditRole(req, res, next) {
-    if (req.role !== 'edit') return res.status(403).json({ message: '客户账号只能查看和批注，不能更换图纸' })
+    if (req.role !== 'edit') return res.status(403).json({ message: '需要团队编辑权限；客户账号只能查看和批注' })
     next()
   }
-  app.post('/api/projects/:id/drawing', loadAccess(true), requireEditRole, uploadSingle, async (req, res, next) => {
+  app.post('/api/projects/:id/drawings', loadAccess(true), requireEditRole, uploadSingle, async (req, res, next) => {
     const file = req.file
     let movedPath = null
     try {
@@ -1161,10 +1650,8 @@ export function createApp(options = {}) {
       const mime = TYPES_BY_KIND.drawing[ext]
       if (!mime) throw new HttpError(400, '图纸格式不支持，仅支持 .dwg 或 .dxf 文件')
       const name = displayName(file.originalname, ext)
-      let obsoletePath = null
-      const { project } = await mutateProject(req.params.id, async (fresh) => {
-        const hadDrawing = Boolean(fresh.drawing)
-        const previousAsset = fresh.drawing ? fresh.assets.find((entry) => entry.id === fresh.drawing.assetId) : null
+      const { project, result: drawing } = await mutateProject(req.params.id, async (fresh) => {
+        if (fresh.drawings.length >= DRAWINGS_MAX) fail(400, `一个项目最多 ${DRAWINGS_MAX} 张图纸`)
         let assetId = ''
         do { assetId = `a_${crypto.randomBytes(8).toString('hex')}` } while (fresh.assets.some((entry) => entry.id === assetId))
         const stored = `${crypto.randomUUID()}.${ext}`
@@ -1172,15 +1659,15 @@ export function createApp(options = {}) {
         await fsp.rename(file.path, destination); movedPath = destination
         const nowIso = new Date().toISOString()
         const asset = { id: assetId, kind: 'drawing', name, mime, size: file.size, ext, createdAt: nowIso, file: stored }
-        fresh.assets = fresh.assets.filter((entry) => entry.id !== previousAsset?.id)
         fresh.assets.push(asset)
-        fresh.drawing = { assetId, name, ext, size: file.size, uploadedAt: nowIso }
-        // 首次上传图纸保留已有白板内容；替换已有图纸时清空 items 与 view。
-        if (hadDrawing) { fresh.items = []; fresh.view = null }
-        if (previousAsset) obsoletePath = assetDiskPath(fresh.id, previousAsset)
+        const drawing = {
+          id: newDrawingId(new Set(fresh.drawings.map((entry) => entry.id))),
+          assetId, name, ext, size: file.size, uploadedAt: nowIso, view: null
+        }
+        fresh.drawings.push(drawing)
+        return drawing
       })
-      if (obsoletePath) await fsp.rm(obsoletePath, { force: true }).catch(() => {})
-      res.json({ project: publicProject(project, 'edit') })
+      res.status(201).json({ project: publicProject(project, 'edit'), drawing })
     } catch (err) {
       if (file?.path) await fsp.rm(file.path, { force: true }).catch(() => {})
       if (movedPath) await fsp.rm(movedPath, { force: true }).catch(() => {})
@@ -1188,25 +1675,50 @@ export function createApp(options = {}) {
     }
   })
 
+  app.patch('/api/projects/:id/drawings/:drawingId', loadAccess(true), jsonBody, asyncHandler(async (req, res) => {
+    const { drawingId } = req.params
+    if (!DRAWING_ID_RE.test(drawingId)) throw new HttpError(404, '图纸不存在')
+    const { project } = await mutateProject(req.params.id, (fresh) => {
+      const drawing = fresh.drawings.find((entry) => entry.id === drawingId)
+      if (!drawing) throw new HttpError(404, '图纸不存在')
+      const patch = parseDrawingPatch(req.body, fresh, drawing)
+      if (Object.keys(patch).length === 0) throw new HttpError(400, '没有要保存的图纸修改')
+      if (patch.items !== undefined) {
+        const otherItems = fresh.items.filter((item) => item.drawingId !== drawingId)
+        if (otherItems.length + patch.items.length > ITEMS_MAX) fail(400, `一个项目的白板条目最多 ${ITEMS_MAX} 个`)
+        const otherIds = new Set(otherItems.map((item) => item.id))
+        for (const item of patch.items) {
+          if (otherIds.has(item.id)) fail(400, `图纸批注 id 不能和其他图纸重复：${item.id}`)
+        }
+        fresh.items = [...otherItems, ...patch.items]
+      }
+      if (patch.view !== undefined) drawing.view = patch.view
+    })
+    res.json({ project: publicProject(project, req.role) })
+  }))
+
+  app.delete('/api/projects/:id/drawings/:drawingId', loadAccess(true), requireEditRole, asyncHandler(async (req, res) => {
+    const { drawingId } = req.params
+    if (!DRAWING_ID_RE.test(drawingId)) throw new HttpError(404, '图纸不存在')
+    let obsoletePath = ''
+    const { project } = await mutateProject(req.params.id, (fresh) => {
+      const index = fresh.drawings.findIndex((entry) => entry.id === drawingId)
+      if (index < 0) throw new HttpError(404, '图纸不存在')
+      const [drawing] = fresh.drawings.splice(index, 1)
+      fresh.items = fresh.items.filter((item) => item.drawingId !== drawingId)
+      const asset = fresh.assets.find((entry) => entry.id === drawing.assetId)
+      if (asset) {
+        obsoletePath = assetDiskPath(fresh.id, asset)
+        fresh.assets = fresh.assets.filter((entry) => entry.id !== asset.id)
+      }
+    })
+    if (obsoletePath) await fsp.rm(obsoletePath, { force: true }).catch(() => {})
+    res.json({ project: publicProject(project, req.role) })
+  }))
+
   /* ----------------------------- 读取素材原始字节 ----------------------------- */
   app.get('/api/projects/:id/assets/:assetId', loadAccess(false), asyncHandler(async (req, res, next) => {
-    const { assetId } = req.params
-    if (!ASSET_ID_RE.test(assetId)) throw new HttpError(404, '素材不存在')
-    const asset = req.project.assets.find((entry) => entry.id === assetId)
-    if (!asset) throw new HttpError(404, '素材不存在')
-    const absPath = assetDiskPath(req.params.id, asset)
-    const exists = await fsp.stat(absPath).then((st) => st.isFile(), (err) => { if (err.code === 'ENOENT') return false; throw err })
-    if (!exists) throw new HttpError(404, '素材文件不存在')
-    res.setHeader('Content-Type', asset.mime || 'application/octet-stream')
-    res.setHeader('Cache-Control', 'private, max-age=3600')
-    res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(asset.name || asset.id)}`)
-    // sendFile 原生支持 Range / HEAD；UUID 文件名无用户输入成分。
-    res.sendFile(absPath, { dotfiles: 'deny', cacheControl: false, acceptRanges: true }, (err) => {
-      if (!err) return
-      if (res.headersSent) return res.destroy()
-      if (err.code === 'ENOENT' || err.status === 404) return next(new HttpError(404, '素材文件不存在'))
-      next(err)
-    })
+    await sendProjectAsset(req, res, next, req.project, req.params.assetId)
   }))
 
   /* ------------------------- 未匹配的 API 与生产静态资源 ------------------------- */
@@ -1249,6 +1761,7 @@ export function createApp(options = {}) {
   })
   app.locals.accessEnabled = authEnabled
   app.locals.feishuEnabled = feishuEnabled
+  app.locals.smsEnabled = smsEnabled
   return app
 }
 

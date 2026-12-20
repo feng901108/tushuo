@@ -23,10 +23,12 @@ const DXF_BYTES = Buffer.from('0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n0\
 let tmpDir, dataDir, server, origin, mockServer, mockOrigin
 let adminCookie = ''
 let projectA, projectB
+let projectADrawingId = ''
 let clientId = ''
 let clientCookie = ''
 let clientPassword = CLIENT_PASSWORD
 let accessConfigForTests = null
+let lastSmsCode = ''
 
 async function jsonFetch(pathname, { cookie, method = 'GET', body, headers = {} } = {}) {
   const response = await fetch(`${origin}${pathname}`, {
@@ -148,7 +150,12 @@ before(async () => {
       redirectUri: 'http://localhost/api/auth/feishu/callback',
       apiBase: mockOrigin,
       tenantKey: 'tk_test'
-    }
+    },
+    smsConfig: {
+      secretId: 'test-secret-id', secretKey: 'test-secret-key', region: 'ap-guangzhou',
+      sdkAppId: 'test-sms-app', signName: '测试签名', templateId: 'test-template'
+    },
+    smsSend: async (_phone, code) => { lastSmsCode = code }
   })
   server = app.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -168,6 +175,7 @@ describe('账号、客户权限与飞书登录', { concurrency: false }, () => {
     assert.equal(result.json.authEnabled, true)
     assert.equal(result.json.authenticated, false)
     assert.equal(result.json.feishuEnabled, true)
+    assert.equal(result.json.smsEnabled, true)
 
     result = await jsonFetch('/api/projects')
     assert.equal(result.status, 401)
@@ -182,26 +190,34 @@ describe('账号、客户权限与飞书登录', { concurrency: false }, () => {
 
     projectA = await createProject('项目 A · 客户可见')
     projectB = await createProject('项目 B · 团队内部')
+    const adminDrawing = new FormData()
+    adminDrawing.append('file', new Blob([DXF_BYTES]), 'client-plan.dxf')
+    const uploadResult = await fetch(`${origin}/api/projects/${projectA.id}/drawings`, { method: 'POST', headers: { cookie: adminCookie }, body: adminDrawing })
+    const uploadText = await uploadResult.text()
+    assert.equal(uploadResult.status, 201, uploadText)
+    projectADrawingId = JSON.parse(uploadText).drawing.id
+
     result = await jsonFetch('/api/projects', { cookie: adminCookie })
     assert.equal(result.status, 200)
     assert.deepEqual(result.json.projects.map((project) => project.id).sort(), [projectA.id, projectB.id].sort())
 
     result = await jsonFetch('/api/admin/clients', {
       method: 'POST', cookie: adminCookie,
-      body: { username: 'client-a', displayName: '合作方甲', organization: '甲设计工作室', password: CLIENT_PASSWORD, projectIds: [projectA.id] }
+      body: { username: 'client-a', displayName: '合作方甲', phone: '13800138000', organization: '甲设计工作室', password: CLIENT_PASSWORD, projectIds: [projectA.id] }
     })
     assert.equal(result.status, 201, result.text)
     clientId = result.json.account.id
     assert.match(clientId, /^u_[a-f0-9]{12}$/)
     assert.equal(result.json.account.username, 'client-a')
     assert.equal(result.json.account.kind, 'client')
+    assert.equal(result.json.account.phone, '13800138000')
     assert.deepEqual(result.json.account.projectIds, [projectA.id])
     assert.equal(result.json.initialPassword, CLIENT_PASSWORD)
     assert.equal('passwordHash' in result.json.account, false)
 
     result = await jsonFetch('/api/admin/clients', {
       method: 'POST', cookie: adminCookie,
-      body: { username: 'client-a', displayName: '重复账号', password: CLIENT_PASSWORD }
+      body: { username: 'client-a', displayName: '重复账号', phone: '13800138001', password: CLIENT_PASSWORD }
     })
     assert.equal(result.status, 409)
 
@@ -239,12 +255,12 @@ describe('账号、客户权限与飞书登录', { concurrency: false }, () => {
     result = await jsonFetch(`/api/projects/${projectA.id}`, { method: 'PATCH', cookie: clientCookie, body: { title: '客户不能改名' } })
     assert.equal(result.status, 403)
 
-    result = await jsonFetch(`/api/projects/${projectA.id}`, {
+    result = await jsonFetch(`/api/projects/${projectA.id}/drawings/${projectADrawingId}`, {
       method: 'PATCH', cookie: clientCookie, body: { view: { minX: 0, minY: 0, maxX: 100, maxY: 80 } }
     })
     assert.equal(result.status, 200, result.text)
     assert.equal(result.json.project.role, 'comment')
-    assert.equal(result.json.project.view.maxX, 100)
+    assert.equal(result.json.project.drawings.find((drawing) => drawing.id === projectADrawingId).view.maxX, 100)
 
     const form = new FormData()
     form.append('file', new Blob([PNG_1PX], { type: 'image/png' }), 'client-reference.png')
@@ -254,18 +270,19 @@ describe('账号、客户权限与飞书登录', { concurrency: false }, () => {
     assert.equal(response.status, 201, await response.text())
 
     const note = { id: 'it_client_note', type: 'note', x: 12, y: 34, title: '客户意见', body: '这里做无障碍坡道', createdAt: new Date().toISOString() }
-    result = await jsonFetch(`/api/projects/${projectA.id}`, { method: 'PATCH', cookie: clientCookie, body: { items: [note] } })
+    result = await jsonFetch(`/api/projects/${projectA.id}/drawings/${projectADrawingId}`, { method: 'PATCH', cookie: clientCookie, body: { items: [note] } })
     assert.equal(result.status, 200, result.text)
     assert.equal(result.json.project.items.length, 1)
     assert.equal(result.json.project.items[0].body, '这里做无障碍坡道')
+    assert.equal(result.json.project.items[0].drawingId, projectADrawingId)
 
     const drawingForm = new FormData()
     drawingForm.append('file', new Blob([DXF_BYTES], { type: 'application/octet-stream' }), 'cannot.dxf')
-    response = await fetch(`${origin}/api/projects/${projectA.id}/drawing`, {
+    response = await fetch(`${origin}/api/projects/${projectA.id}/drawings`, {
       method: 'POST', headers: { cookie: clientCookie }, body: drawingForm
     })
     assert.equal(response.status, 403)
-    assert.match((await response.json()).message, /不能更换图纸/)
+    assert.match((await response.json()).message, /团队编辑权限/)
 
     result = await jsonFetch('/api/admin/overview', { cookie: clientCookie })
     assert.equal(result.status, 403)
@@ -413,4 +430,140 @@ describe('账号、客户权限与飞书登录', { concurrency: false }, () => {
       else process.env.TUSHUO_FEISHU_CONFIG = previous
     }
   })
+  test('手机验证码登录：发送、冷却、错误码、正确登录与一次性使用', async () => {
+    let result = await jsonFetch('/api/admin/clients', {
+      method: 'POST', cookie: adminCookie,
+      body: { username: 'sms-client', displayName: '短信客户', phone: '13900139000', password: 'sms-client-pass-123', projectIds: [projectA.id] }
+    })
+    assert.equal(result.status, 201, result.text)
+    const smsClientId = result.json.account.id
+    try {
+      lastSmsCode = ''
+      result = await jsonFetch('/api/auth/sms/send', { method: 'POST', body: { phone: '13900139000' } })
+      assert.equal(result.status, 200, result.text)
+      assert.match(lastSmsCode, /^\d{6}$/)
+      assert.equal(result.text.includes(lastSmsCode), false, '验证码不能出现在接口响应里')
+
+      result = await jsonFetch('/api/auth/sms/send', { method: 'POST', body: { phone: '13900139000' } })
+      assert.equal(result.status, 429)
+      assert.match(result.json.message, /秒/)
+
+      const wrong = lastSmsCode === '000000' ? '111111' : '000000'
+      result = await jsonFetch('/api/auth/sms/login', { method: 'POST', body: { phone: '13900139000', code: wrong } })
+      assert.equal(result.status, 400)
+      assert.match(result.json.message, /验证码/)
+
+      result = await jsonFetch('/api/auth/sms/login', { method: 'POST', body: { phone: '13900139000', code: lastSmsCode } })
+      assert.equal(result.status, 200, result.text)
+      assert.equal(result.json.account.kind, 'client')
+      const smsCookie = sessionCookie(result.response)
+      assert.ok(smsCookie)
+      result = await jsonFetch('/api/projects', { cookie: smsCookie })
+      assert.equal(result.status, 200)
+      assert.deepEqual(result.json.projects.map((project) => project.id), [projectA.id])
+
+      result = await jsonFetch('/api/auth/sms/login', { method: 'POST', body: { phone: '13900139000', code: lastSmsCode } })
+      assert.equal(result.status, 400, '同一个验证码不能重复使用')
+      result = await jsonFetch('/api/auth/sms/send', { method: 'POST', body: { phone: '13800000000' } })
+      assert.equal(result.status, 404)
+      result = await jsonFetch('/api/auth/sms/send', { method: 'POST', body: { phone: '123' } })
+      assert.equal(result.status, 400)
+    } finally {
+      await jsonFetch(`/api/admin/clients/${smsClientId}`, { method: 'DELETE', cookie: adminCookie })
+    }
+  })
+
+  test('公开只读分享：无密码 / 有密码 / 过期 / 删除与公开素材', async () => {
+    const drawingForm = new FormData()
+    drawingForm.append('file', new Blob([DXF_BYTES]), 'share-plan.dxf')
+    let response = await fetch(`${origin}/api/projects/${projectA.id}/drawings`, { method: 'POST', headers: { cookie: adminCookie }, body: drawingForm })
+    assert.equal(response.status, 201, await response.text())
+
+    let result = await jsonFetch(`/api/projects/${projectA.id}/shares`, { cookie: adminCookie })
+    assert.equal(result.status, 200)
+    assert.deepEqual(result.json.shares, [])
+    result = await jsonFetch('/api/public/shares/sh_not_a_real_token_000000000000000000000')
+    assert.equal(result.status, 404)
+
+    result = await jsonFetch(`/api/projects/${projectA.id}/shares`, { method: 'POST', cookie: adminCookie, body: { label: '无密码公开' } })
+    assert.equal(result.status, 201, result.text)
+    const publicShare = result.json.share
+    assert.match(publicShare.token, /^sh_/)
+    assert.equal(publicShare.hasPassword, false)
+    assert.equal(publicShare.expired, false)
+
+    let pub = await jsonFetch(`/api/public/shares/${publicShare.token}`)
+    assert.equal(pub.status, 200)
+    assert.equal(pub.json.requiresPassword, false)
+    assert.equal(pub.json.project.role, 'view')
+    assert.ok(pub.json.project.drawings.length >= 1)
+    const drawingAsset = pub.json.project.assets.find((asset) => asset.kind === 'drawing')
+    assert.ok(drawingAsset)
+    response = await fetch(`${origin}/api/public/shares/${publicShare.token}/assets/${drawingAsset.id}`)
+    assert.equal(response.status, 200)
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), DXF_BYTES)
+    response = await fetch(`${origin}/api/projects/${projectA.id}?k=${encodeURIComponent(projectA.shareToken)}`)
+    assert.equal(response.status, 401, '旧 shareToken 不能绕过登录')
+
+    result = await jsonFetch(`/api/projects/${projectA.id}/shares`, {
+      method: 'POST', cookie: adminCookie, body: { label: '有密码', password: 'share-pass-123' }
+    })
+    assert.equal(result.status, 201, result.text)
+    const protectedShare = result.json.share
+    assert.equal(protectedShare.hasPassword, true)
+
+    const locked = await jsonFetch(`/api/public/shares/${protectedShare.token}`)
+    assert.equal(locked.status, 200)
+    assert.equal(locked.json.requiresPassword, true)
+    assert.equal(locked.json.project, undefined)
+    response = await fetch(`${origin}/api/public/shares/${protectedShare.token}/assets/${drawingAsset.id}`)
+    assert.equal(response.status, 401)
+
+    response = await fetch(`${origin}/api/public/shares/${protectedShare.token}/unlock`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: 'wrong-pass' })
+    })
+    assert.equal(response.status, 401)
+    response = await fetch(`${origin}/api/public/shares/${protectedShare.token}/unlock`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: 'share-pass-123' })
+    })
+    assert.equal(response.status, 200, await response.text())
+    const unlockCookies = response.headers.getSetCookie?.() || []
+    const shareCookie = unlockCookies.find((entry) => entry.startsWith(`tushuo_share_${protectedShare.id}=`))?.split(';')[0]
+    assert.ok(shareCookie, '正确密码应下发专属解锁 Cookie')
+    assert.ok(unlockCookies.some((entry) => entry.includes('HttpOnly') && entry.includes('SameSite=Lax')))
+    result = await jsonFetch(`/api/public/shares/${protectedShare.token}`, { cookie: shareCookie })
+    assert.equal(result.status, 200)
+    assert.equal(result.json.project.role, 'view')
+    response = await fetch(`${origin}/api/public/shares/${protectedShare.token}/assets/${drawingAsset.id}`, { headers: { cookie: shareCookie } })
+    assert.equal(response.status, 200)
+
+    const expiring = await jsonFetch(`/api/projects/${projectA.id}/shares`, {
+      method: 'POST', cookie: adminCookie, body: { label: '马上过期', expiresAt: new Date(Date.now() + 86_400_000).toISOString() }
+    })
+    assert.equal(expiring.status, 201, expiring.text)
+    assert.ok(expiring.json.share.expiresAt)
+    const projectFile = path.join(dataDir, 'projects', projectA.id, 'project.json')
+    const disk = JSON.parse(await fsp.readFile(projectFile, 'utf8'))
+    disk.shares.find((share) => share.id === publicShare.id).expiresAt = new Date(Date.now() - 1000).toISOString()
+    await fsp.writeFile(projectFile, `${JSON.stringify(disk, null, 2)}\n`)
+    result = await jsonFetch(`/api/public/shares/${publicShare.token}`)
+    assert.equal(result.status, 410)
+    assert.match(result.json.message, /过期/)
+
+    result = await jsonFetch(`/api/projects/${projectA.id}/shares`, { cookie: adminCookie })
+    assert.equal(result.status, 200)
+    assert.equal(result.json.shares.length, 3)
+    assert.ok(result.json.shares.every((share) => !('passwordHash' in share) && !('password' in share)))
+    assert.ok(result.json.shares.some((share) => share.id === publicShare.id && share.expired))
+
+    result = await jsonFetch(`/api/projects/${projectA.id}/shares/${publicShare.id}`, { method: 'DELETE', cookie: adminCookie })
+    assert.equal(result.status, 200)
+    result = await jsonFetch(`/api/public/shares/${publicShare.token}`)
+    assert.equal(result.status, 404)
+    result = await jsonFetch(`/api/projects/${projectA.id}/shares`)
+    assert.equal(result.status, 401)
+    result = await jsonFetch(`/api/projects/${projectA.id}/shares`, { method: 'POST', body: { label: '匿名创建' } })
+    assert.equal(result.status, 401)
+  })
+
 })

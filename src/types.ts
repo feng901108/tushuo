@@ -10,6 +10,7 @@ export interface AuthAccount {
   status: 'active' | 'disabled'
   displayName: string
   username?: string
+  phone?: string
   organization?: string
   projectIds?: string[]
   avatarUrl?: string | null
@@ -26,6 +27,7 @@ export interface ProjectSummary {
   createdAt: string
   updatedAt: string
   drawingName: string | null
+  drawingCount?: number
   itemCount: number
   role: Role
 }
@@ -44,11 +46,13 @@ export interface Asset {
 }
 
 export interface Drawing {
+  id: string
   assetId: string
   name: string
   ext: string
   size: number
   uploadedAt: string
+  view: ViewBox | null
 }
 
 export interface BoardPoint {
@@ -59,6 +63,7 @@ export interface BoardPoint {
 export interface BoardItem {
   id: string
   type: ItemType
+  drawingId: string
   /** World-space CAD anchor, in drawing coordinates. */
   x: number
   y: number
@@ -90,9 +95,8 @@ export interface Project {
   description: string
   createdAt: string
   updatedAt: string
-  drawing: Drawing | null
+  drawings: Drawing[]
   items: BoardItem[]
-  view: ViewBox | null
   assets: Asset[]
   role: Role
   shareToken?: string
@@ -101,6 +105,9 @@ export interface Project {
 export interface ProjectPatch {
   title?: string
   description?: string
+}
+
+export interface DrawingPatch {
   items?: BoardItem[]
   view?: ViewBox | null
 }

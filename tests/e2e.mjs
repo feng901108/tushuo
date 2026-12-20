@@ -68,7 +68,8 @@ async function waitForView(id, key, differsFrom = null, timeout = 8000) {
   const starting = differsFrom === null ? null : JSON.stringify(differsFrom)
   while (Date.now() < deadline) {
     const project = await apiGet(id, key)
-    if (project.view && JSON.stringify(project.view) !== starting) return project.view
+    const view = project.drawings?.[0]?.view
+    if (view && JSON.stringify(view) !== starting) return view
     await sleep(180)
   }
   throw new Error('等待视图变化并自动保存超时')
@@ -290,7 +291,7 @@ try {
   assert.ok(Math.abs((badgeAfter.x - badgeBefore.x) - 40) < 2.5, `badge dx ${badgeAfter.x - badgeBefore.x}`)
   assert.ok(Math.abs((badgeAfter.y - badgeBefore.y) - 30) < 2.5, `badge dy ${badgeAfter.y - badgeBefore.y}`)
   const afterTrackView = await apiGet(projectId, editToken)
-  assert.ok(afterTrackView.view, 'pan should be saved to view')
+  assert.ok(afterTrackView.drawings[0]?.view, 'pan should be saved to view')
   await page.locator('.view-tools button[aria-label="适应全图"]').click()
   await page.waitForTimeout(1700)
   await page.locator('.view-tools button[aria-label="适应全图"]').click()
@@ -329,7 +330,7 @@ try {
   assert.equal(await page.locator('.board-item').count(), 4)
   assert.equal(await page.locator('.board-item-note').count(), 1)
   const stateAfterReload = await apiGet(projectId, editToken)
-  assert.ok(stateAfterReload.view, 'saved view should persist across reload')
+  assert.ok(stateAfterReload.drawings[0]?.view, 'saved view should persist across reload')
   assert.equal(stateAfterReload.items.length, 4)
   console.log('[e2e] reload persistence ok')
   await page.screenshot({ path: path.join(ARTIFACTS, '04-reloaded.png') })
@@ -407,10 +408,13 @@ try {
   assert.equal(state.title, '邻里茶铺 · 一层平面改造沟通')
   await page.locator('[data-testid="share-button"]').click()
   await page.waitForSelector('.share-modal')
-  const shareLink = await page.locator('#share-link').inputValue()
-  assert.ok(shareLink.includes(`/s/${projectId}?k=`))
+  await page.locator('[data-testid="share-label"]').fill('E2E 公开只读分享')
+  await page.locator('[data-testid="share-create-submit"]').click()
+  await page.waitForSelector('[data-testid="share-row"]', { timeout: 10000 })
+  const shareLink = await page.locator('.share-row .share-link-input input').first().inputValue()
+  assert.match(shareLink, /\/s\/sh_[A-Za-z0-9_-]+$/)
   await page.screenshot({ path: path.join(ARTIFACTS, '08-share-modal.png') })
-  await page.getByRole('button', { name: /复制链接/ }).click()
+  await page.locator('[data-testid="share-copy"]').first().click()
   await page.waitForTimeout(300)
   const clipboard = await page.evaluate(() => navigator.clipboard.readText()).catch(() => '')
   if (clipboard) assert.equal(clipboard, shareLink)
@@ -430,7 +434,7 @@ try {
   assert.equal(await sharePage.locator('.readonly-badge').count(), 1)
   assert.equal(await sharePage.locator('.board-item').count(), 4)
   await sharePage.screenshot({ path: path.join(ARTIFACTS, '09-share-desktop.png') })
-  const beforeDrag = await apiGet(projectId, new URL(shareLink).searchParams.get('k') ?? '')
+  const beforeDrag = await apiGet(projectId, editToken)
   const dragZone = await sharePage.locator('.board-item-note .item-drag-zone').first().boundingBox()
   assert.ok(dragZone)
   await sharePage.mouse.move(dragZone.x + 20, dragZone.y + 12)

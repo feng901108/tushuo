@@ -1,5 +1,5 @@
 import type {
-  Asset, AuthAccount, BoardItem, BoardPoint, Project, ProjectPatch, ProjectSummary, Role, ViewBox
+  Asset, AuthAccount, BoardItem, BoardPoint, DrawingPatch, Project, ProjectPatch, ProjectSummary, Role, ViewBox
 } from './types'
 
 export class ApiError extends Error {
@@ -79,6 +79,24 @@ export function updateProject(id: string, key: string, patch: ProjectPatch): Pro
   })
 }
 
+export function updateDrawing(id: string, drawingId: string, key: string, patch: DrawingPatch): Promise<{ project: Project }> {
+  return jsonRequest(`${API_BASE}/projects/${encodeURIComponent(id)}/drawings/${encodeURIComponent(drawingId)}?${authQuery(key)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch)
+  })
+}
+
+export function deleteDrawing(id: string, drawingId: string, key: string): Promise<{ project: Project }> {
+  return jsonRequest(`${API_BASE}/projects/${encodeURIComponent(id)}/drawings/${encodeURIComponent(drawingId)}?${authQuery(key)}`, {
+    method: 'DELETE'
+  })
+}
+
+export function deleteProject(id: string, key: string): Promise<{ ok: boolean }> {
+  return jsonRequest(`${API_BASE}/projects/${encodeURIComponent(id)}?${authQuery(key)}`, { method: 'DELETE' })
+}
+
 function uploadWithProgress<T>(url: string, file: File, onProgress?: (percent: number) => void): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const xhr = new XMLHttpRequest()
@@ -125,9 +143,9 @@ export function uploadDrawing(
   key: string,
   file: File,
   onProgress?: (percent: number) => void
-): Promise<{ project: Project }> {
-  return uploadWithProgress<{ project: Project }>(
-    `${API_BASE}/projects/${encodeURIComponent(id)}/drawing?${authQuery(key)}`,
+): Promise<{ project: Project; drawing: Project['drawings'][number] }> {
+  return uploadWithProgress<{ project: Project; drawing: Project['drawings'][number] }>(
+    `${API_BASE}/projects/${encodeURIComponent(id)}/drawings?${authQuery(key)}`,
     file,
     onProgress
   )
@@ -137,9 +155,65 @@ export function assetUrl(projectId: string, key: string, assetId: string): strin
   return `${API_BASE}/projects/${encodeURIComponent(projectId)}/assets/${encodeURIComponent(assetId)}?${authQuery(key)}`
 }
 
-export function shareUrl(project: Project): string {
-  const token = project.shareToken ?? ''
-  return `${window.location.origin}${APP_BASE}/s/${encodeURIComponent(project.id)}?k=${encodeURIComponent(token)}`
+export interface ShareLink {
+  id: string
+  label: string
+  token: string
+  hasPassword: boolean
+  expiresAt: string | null
+  createdAt: string
+  createdBy: string
+  expired: boolean
+}
+
+export interface CreateShareInput {
+  label: string
+  password?: string
+  expiresAt?: string | null
+}
+
+export interface PublicShareResponse {
+  requiresPassword: boolean
+  label: string
+  expiresAt: string | null
+  projectTitle?: string
+  project?: Project
+}
+
+export function listShareLinks(projectId: string, key: string): Promise<{ shares: ShareLink[] }> {
+  return jsonRequest(`${API_BASE}/projects/${encodeURIComponent(projectId)}/shares?${authQuery(key)}`)
+}
+
+export function createShareLink(projectId: string, key: string, input: CreateShareInput): Promise<{ share: ShareLink }> {
+  return jsonRequest(`${API_BASE}/projects/${encodeURIComponent(projectId)}/shares?${authQuery(key)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input)
+  })
+}
+
+export function deleteShareLink(projectId: string, shareId: string, key: string): Promise<{ ok: boolean }> {
+  return jsonRequest(`${API_BASE}/projects/${encodeURIComponent(projectId)}/shares/${encodeURIComponent(shareId)}?${authQuery(key)}`, { method: 'DELETE' })
+}
+
+export function getPublicShare(token: string): Promise<PublicShareResponse> {
+  return jsonRequest(`${API_BASE}/public/shares/${encodeURIComponent(token)}`)
+}
+
+export function unlockPublicShare(token: string, password: string): Promise<PublicShareResponse> {
+  return jsonRequest(`${API_BASE}/public/shares/${encodeURIComponent(token)}/unlock`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password })
+  })
+}
+
+export function publicAssetUrl(token: string, assetId: string): string {
+  return `${API_BASE}/public/shares/${encodeURIComponent(token)}/assets/${encodeURIComponent(assetId)}`
+}
+
+export function sharePublicUrl(token: string): string {
+  return `${window.location.origin}${APP_BASE}/s/${encodeURIComponent(token)}`
 }
 
 /* ------------------------------------------------------------------ */
@@ -235,7 +309,12 @@ export function deriveProjectTitle(fileName: string): string {
   return base ? `${base.slice(0, 48)} · 设计沟通` : '未命名图纸项目'
 }
 
-export function getPathRole(pathname: string): { kind: 'home' | 'owner' | 'share' | 'admin' | 'invalid'; id?: string; key?: string } {
+export function getPathRole(pathname: string): {
+  kind: 'home' | 'owner' | 'admin' | 'publicShare' | 'legacyShare' | 'invalid'
+  id?: string
+  key?: string
+  token?: string
+} {
   let path = pathname
   if (APP_BASE && (path === APP_BASE || path.startsWith(`${APP_BASE}/`))) {
     path = path.slice(APP_BASE.length) || '/'
@@ -245,8 +324,10 @@ export function getPathRole(pathname: string): { kind: 'home' | 'owner' | 'share
   if (path === '/admin' || path === '/admin/') return { kind: 'admin' }
   const share = path.match(/^\/s\/([^/]+)\/?$/)
   if (share) {
-    const key = new URLSearchParams(window.location.search).get('k') ?? ''
-    return { kind: key ? 'share' : 'invalid', id: decodeURIComponent(share[1]), key }
+    const segment = decodeURIComponent(share[1])
+    // 旧版 /s/p_xxx?k=shareToken 链接已停用；新分享只使用 /s/sh_xxx。
+    if (segment.startsWith('p_')) return { kind: 'legacyShare', id: segment }
+    return { kind: 'publicShare', token: segment }
   }
   const owner = path.match(/^\/p\/([^/]+)\/?$/)
   if (owner) {
@@ -277,10 +358,11 @@ export interface AddItemOptions {
   opacity?: number
 }
 
-export function createBoardItem(options: AddItemOptions, width: number): BoardItem {
+export function createBoardItem(options: AddItemOptions, width: number, drawingId: string): BoardItem {
   return {
     id: newId('it'),
     type: options.type,
+    drawingId,
     x: options.x,
     y: options.y,
     title: options.title ?? '',
@@ -305,6 +387,7 @@ export interface AuthStatus {
   authenticated: boolean
   account: AuthAccount | null
   feishuEnabled: boolean
+  smsEnabled: boolean
 }
 
 export function getAuthStatus(): Promise<AuthStatus> {
@@ -316,6 +399,22 @@ export function loginWithPassword(username: string, password: string): Promise<{
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username, password })
+  })
+}
+
+export function sendSmsCode(phone: string): Promise<{ ok: boolean; expiresInSeconds: number; retryAfterSeconds: number }> {
+  return jsonRequest(`${API_BASE}/auth/sms/send`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ phone })
+  })
+}
+
+export function loginWithSms(phone: string, code: string): Promise<{ ok: boolean; authEnabled?: boolean; account?: AuthAccount | null }> {
+  return jsonRequest(`${API_BASE}/auth/sms/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ phone, code })
   })
 }
 
@@ -340,6 +439,7 @@ export interface AdminOverview {
 export interface ClientAccountInput {
   username: string
   displayName: string
+  phone: string
   organization?: string
   password?: string
   projectIds?: string[]
@@ -347,6 +447,7 @@ export interface ClientAccountInput {
 
 export interface ClientAccountPatch {
   displayName?: string
+  phone?: string
   organization?: string
   projectIds?: string[]
   status?: 'active' | 'disabled'

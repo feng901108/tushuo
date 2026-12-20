@@ -30,9 +30,12 @@ import type { AcTrView2d } from '@mlightcad/cad-simple-viewer'
 import {
   assetUrl,
   createBoardItem,
+  deleteDrawing,
   formatBytes,
   isTypingTarget,
+  publicAssetUrl,
   rememberLocalProject,
+  updateDrawing,
   updateProject,
   uploadAsset,
   uploadDrawing,
@@ -55,7 +58,7 @@ import { composePrintImage, downloadDataUrl, downloadPdf, printDataUrl, readImag
 import type { PrintSession } from '../print'
 import { extractVideoPoster } from '../videoPoster'
 import { DEFAULT_WIDTH, ITEM_TYPE_LABEL, PALETTES } from '../types'
-import type { BoardItem, BoardPoint, ItemColor, ItemType, Project, ProjectPatch, Role } from '../types'
+import type { BoardItem, BoardPoint, Drawing, DrawingPatch, ItemColor, ItemType, Project, ProjectPatch, Role, ViewBox } from '../types'
 import PrintSelection from './PrintSelection'
 import RegionDrawLayer from '../cad/RegionDrawLayer'
 import type { RegionShape } from '../cad/RegionDrawLayer'
@@ -68,6 +71,7 @@ interface WorkspaceProps {
   initialProject: Project
   accessKey: string
   role: Role
+  publicShareToken?: string
 }
 
 type LoadState = 'loading' | 'ready' | 'error' | 'empty'
@@ -111,14 +115,23 @@ function safeFileName(title: string): string {
   return (title || '图说').replace(/[\\/:*?"<>|]/g, '_').trim().slice(0, 60) || '图说'
 }
 
-export default function Workspace({ initialProject, accessKey, role }: WorkspaceProps) {
+export default function Workspace({ initialProject, accessKey, role, publicShareToken }: WorkspaceProps) {
   // 团队编辑（edit）、客户批注（comment）、旧只读分享（view）。
   const canAnnotate = role !== 'view'
   const [project, setProject] = useState<Project>(() => ({ ...initialProject, role }))
   const projectRef = useRef(project)
   projectRef.current = project
+  const [activeDrawingId, setActiveDrawingId] = useState<string | null>(initialProject.drawings[0]?.id ?? null)
+  const activeDrawingIdRef = useRef(activeDrawingId)
+  activeDrawingIdRef.current = activeDrawingId
+  const activeDrawing = project.drawings.find((drawing) => drawing.id === activeDrawingId) ?? project.drawings[0] ?? null
+  const activeDrawingRef = useRef(activeDrawing)
+  activeDrawingRef.current = activeDrawing
+  const drawingItems = activeDrawing ? project.items.filter((item) => item.drawingId === activeDrawing.id) : []
+  const drawingItemsRef = useRef(drawingItems)
+  drawingItemsRef.current = drawingItems
   const [view, setView] = useState<AcTrView2d | null>(null)
-  const [loadState, setLoadState] = useState<LoadState>(initialProject.drawing ? 'loading' : 'empty')
+  const [loadState, setLoadState] = useState<LoadState>(initialProject.drawings.length ? 'loading' : 'empty')
   const [loadError, setLoadError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
   const [saveState, setSaveState] = useState<SaveState>(role === 'view' ? 'readonly' : 'saved')
@@ -134,6 +147,8 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
   const [helpOpen, setHelpOpen] = useState(false)
   const [dragOverCanvas, setDragOverCanvas] = useState(false)
   const [drawingBusy, setDrawingBusy] = useState<DrawingBusy | null>(null)
+  const [deletingDrawingId, setDeletingDrawingId] = useState('')
+  const [drawingsOpen, setDrawingsOpen] = useState(false)
   const [refining, setRefining] = useState(false)
   const [toast, setToast] = useState<{ id: number; message: string; tone: 'info' | 'error' } | null>(null)
 
@@ -146,9 +161,18 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
   const printRunRef = useRef(0)
   const previewRunRef = useRef(0)
 
-  const pendingRef = useRef<ProjectPatch>({})
+  const pendingMetaRef = useRef<ProjectPatch>({})
+  const pendingDrawingsRef = useRef(new Map<string, DrawingPatch>())
   const saveTimerRef = useRef<number | null>(null)
   const savingRef = useRef(false)
+  const hasPendingSaves = useCallback(
+    () => Object.keys(pendingMetaRef.current).length > 0 || pendingDrawingsRef.current.size > 0,
+    []
+  )
+  const assetUrlFor = useCallback(
+    (assetId: string) => publicShareToken ? publicAssetUrl(publicShareToken, assetId) : assetUrl(project.id, accessKey, assetId),
+    [project.id, accessKey, publicShareToken]
+  )
 
   const notify = useCallback((message: string, tone: 'info' | 'error' = 'info') => {
     setToast({ id: Date.now(), message, tone })
@@ -162,51 +186,103 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
     }
   }, [])
 
+  useEffect(() => {
+    if (project.drawings.length === 0) {
+      if (activeDrawingId !== null) setActiveDrawingId(null)
+      return
+    }
+    if (!activeDrawingId || !project.drawings.some((drawing) => drawing.id === activeDrawingId)) {
+      setActiveDrawingId(project.drawings[0].id)
+    }
+  }, [project.drawings, activeDrawingId])
+
   const flushSave = useCallback(async (): Promise<void> => {
     if (!canAnnotate || savingRef.current) return
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current)
       saveTimerRef.current = null
     }
-    const patch = pendingRef.current
-    if (Object.keys(patch).length === 0) {
+    const meta = pendingMetaRef.current
+    const drawingPatches = [...pendingDrawingsRef.current.entries()].map(([drawingId, patch]) => ({ drawingId, patch }))
+    if (drawingPatches.length === 0 && Object.keys(meta).length === 0) {
       setSaveState('saved')
       return
     }
-    pendingRef.current = {}
+    pendingMetaRef.current = {}
+    pendingDrawingsRef.current = new Map()
     savingRef.current = true
     setSaveState('saving')
     setSaveError(null)
     let failed = false
-    try {
-      const response = await updateProject(projectRef.current.id, accessKey, patch)
-      const next = { ...projectRef.current, updatedAt: response.project.updatedAt }
-      projectRef.current = next
-      setProject(next)
-    } catch (error) {
-      failed = true
-      pendingRef.current = { ...patch, ...pendingRef.current }
-      setSaveError(errorMessage(error, '保存失败，请检查网络'))
-      setSaveState('error')
-    } finally {
-      savingRef.current = false
-      if (!failed) {
-        if (Object.keys(pendingRef.current).length > 0) {
-          saveTimerRef.current = window.setTimeout(() => {
-            saveTimerRef.current = null
-            void flushSave()
-          }, 450)
-        } else {
-          setSaveState('saved')
+    let failureMessage = ''
+
+    for (const { drawingId, patch } of drawingPatches) {
+      try {
+        const response = await updateDrawing(projectRef.current.id, drawingId, accessKey, patch)
+        const nextProject: Project = {
+          ...projectRef.current,
+          updatedAt: response.project.updatedAt,
+          drawings: patch.view !== undefined
+            ? projectRef.current.drawings.map((drawing) => drawing.id === drawingId ? { ...drawing, view: patch.view ?? null } : drawing)
+            : projectRef.current.drawings
         }
+        projectRef.current = nextProject
+        setProject(nextProject)
+      } catch (error) {
+        failed = true
+        failureMessage = errorMessage(error, '保存失败，请检查网络')
+        const live = pendingDrawingsRef.current.get(drawingId) ?? {}
+        pendingDrawingsRef.current.set(drawingId, { ...patch, ...live })
+        setSaveError(failureMessage)
       }
     }
-  }, [canAnnotate, accessKey])
+
+    if (Object.keys(meta).length > 0) {
+      try {
+        const response = await updateProject(projectRef.current.id, accessKey, meta)
+        const nextProject = { ...projectRef.current, updatedAt: response.project.updatedAt }
+        projectRef.current = nextProject
+        setProject(nextProject)
+      } catch (error) {
+        failed = true
+        pendingMetaRef.current = { ...meta, ...pendingMetaRef.current }
+        setSaveError(errorMessage(error, failureMessage || '保存失败，请检查网络'))
+      }
+    }
+
+    savingRef.current = false
+    if (failed) {
+      setSaveState('error')
+      return
+    }
+    if (hasPendingSaves()) {
+      saveTimerRef.current = window.setTimeout(() => {
+        saveTimerRef.current = null
+        void flushSave()
+      }, 450)
+    } else {
+      setSaveState('saved')
+    }
+  }, [canAnnotate, accessKey, hasPendingSaves])
 
   const queueSave = useCallback(
-    (patch: ProjectPatch) => {
+    (patch: ProjectPatch & DrawingPatch) => {
       if (!canAnnotate) return
-      pendingRef.current = { ...pendingRef.current, ...patch }
+      let queued = false
+      if (patch.title !== undefined) { pendingMetaRef.current.title = patch.title; queued = true }
+      if (patch.description !== undefined) { pendingMetaRef.current.description = patch.description; queued = true }
+      if (patch.items !== undefined || patch.view !== undefined) {
+        const drawingId = activeDrawingIdRef.current
+        if (!drawingId) return
+        const current = pendingDrawingsRef.current.get(drawingId) ?? {}
+        pendingDrawingsRef.current.set(drawingId, {
+          ...current,
+          ...(patch.items !== undefined ? { items: patch.items } : {}),
+          ...(patch.view !== undefined ? { view: patch.view } : {})
+        })
+        queued = true
+      }
+      if (!queued) return
       setSaveState('saving')
       if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current)
       saveTimerRef.current = window.setTimeout(() => {
@@ -217,10 +293,19 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
     [canAnnotate, flushSave]
   )
 
+  // 切换 / 添加 / 删除图纸前，等当前所有图纸的保存真正落盘。
+  const settleSaves = useCallback(async () => {
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      if (!savingRef.current && hasPendingSaves()) await flushSave()
+      if (!savingRef.current && !hasPendingSaves()) return
+      await new Promise((resolve) => window.setTimeout(resolve, 50))
+    }
+  }, [flushSave, hasPendingSaves])
+
   // Make sure unsaved work gets a last chance when the tab is hidden or the page changes.
   useEffect(() => {
     const onVisibility = () => {
-      if (document.visibilityState === 'hidden' && Object.keys(pendingRef.current).length > 0) {
+      if (document.visibilityState === 'hidden' && hasPendingSaves()) {
         void flushSave()
       }
     }
@@ -231,13 +316,9 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
         window.clearTimeout(saveTimerRef.current)
         saveTimerRef.current = null
       }
-      if (canAnnotate && Object.keys(pendingRef.current).length > 0) {
-        const lastPatch = pendingRef.current
-        pendingRef.current = {}
-        void updateProject(projectRef.current.id, accessKey, lastPatch).catch(() => {})
-      }
+      if (canAnnotate && hasPendingSaves()) void flushSave().catch(() => {})
     }
-  }, [flushSave, canAnnotate, accessKey])
+  }, [flushSave, canAnnotate, hasPendingSaves])
 
   useEffect(() => {
     document.title = `${project.title || '图纸沟通'} · 图说`
@@ -257,7 +338,7 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
   /* -------------------------- CAD viewer lifecycle ------------------------- */
 
   useEffect(() => {
-    const drawing = project.drawing
+    const drawing = activeDrawing
     if (!drawing) {
       setView(null)
       setLoadState('empty')
@@ -272,7 +353,7 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
       try {
         const host = hostRef.current
         if (!host) throw new Error('画布容器还没有准备好')
-        const response = await fetch(assetUrl(project.id, accessKey, drawing.assetId))
+        const response = await fetch(assetUrlFor(drawing.assetId))
         if (!response.ok) throw new Error(`图纸文件读取失败（${response.status}）`)
         const buffer = await response.arrayBuffer()
         let loadedView: AcTrView2d
@@ -280,7 +361,7 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
           // Dense vector plans use flyfish-dev/cad-viewer's retained WebGL
           // renderer (worker parsing + viewport culling). It is loaded lazily.
           const { loadFlyfishDrawing } = await import('../cad/flyfishEngine')
-          loadedView = await loadFlyfishDrawing(host, buffer, drawing.name, project.view)
+          loadedView = await loadFlyfishDrawing(host, buffer, drawing.name, drawing.view ?? null)
         } else {
           const oldFly = host.querySelector<HTMLElement>('.flyfish-host')
           if (oldFly) {
@@ -289,7 +370,7 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
           }
           host.classList.remove('is-flyfish')
           const engine = await initCadEngine(host)
-          loadedView = await loadCadDrawing(engine, drawing.name, buffer, project.view)
+          loadedView = await loadCadDrawing(engine, drawing.name, buffer, drawing.view ?? null)
           if (import.meta.env.DEV) {
             ;(window as Window & { __tuShuoManager?: unknown }).__tuShuoManager = engine.manager
           }
@@ -308,9 +389,9 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
     return () => {
       cancelled = true
     }
-    // project.view is only the initial framing; later view saves must not reload the file.
+    // drawing.view is only the initial framing; later view saves must not reload the file.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project.drawing?.assetId, project.id, accessKey, reloadKey])
+  }, [activeDrawing?.assetId, project.id, accessKey, reloadKey, assetUrlFor])
 
   useEffect(() => {
     if (import.meta.env.DEV && view) {
@@ -401,10 +482,14 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
 
   const commitItems = useCallback(
     (items: BoardItem[]) => {
-      const next = { ...projectRef.current, items }
+      const drawingId = activeDrawingIdRef.current
+      if (!drawingId) return
+      const ownItems = items.map((item) => ({ ...item, drawingId }))
+      const otherItems = projectRef.current.items.filter((item) => item.drawingId !== drawingId)
+      const next = { ...projectRef.current, items: [...otherItems, ...ownItems] }
       projectRef.current = next
       setProject(next)
-      queueSave({ items })
+      queueSave({ items: ownItems })
     },
     [queueSave]
   )
@@ -412,19 +497,19 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
   const patchItem = useCallback(
     (id: string, patch: Partial<BoardItem>) => {
       if (!canAnnotate) return
-      const items = projectRef.current.items.map((item) => (item.id === id ? { ...item, ...patch } : item))
+      const items = drawingItemsRef.current.map((item) => (item.id === id ? { ...item, ...patch } : item))
       commitItems(items)
     },
-    [commitItems, role]
+    [commitItems, canAnnotate]
   )
 
   const cycleColor = useCallback((): ItemColor => {
-    return PALETTE_ORDER[projectRef.current.items.length % PALETTE_ORDER.length]
+    return PALETTE_ORDER[drawingItemsRef.current.length % PALETTE_ORDER.length]
   }, [])
 
   const addItemAt = useCallback(
     (item: BoardItem, focusTitle = false) => {
-      commitItems([...projectRef.current.items, item])
+      commitItems([...drawingItemsRef.current, item])
       setSelectedId(item.id)
       setPanelOpen(true)
       if (focusTitle) {
@@ -474,6 +559,8 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
 
   const handleRegionCreate = (points: BoardPoint[], centroid: BoardPoint) => {
     if (!regionTool || !canAnnotate) return
+    const drawingId = activeDrawingIdRef.current
+    if (!drawingId) return
     const item = createBoardItem(
       {
         type: 'region',
@@ -483,7 +570,8 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
         opacity: 0.32,
         color: regionTool.color
       },
-      DEFAULT_WIDTH.region
+      DEFAULT_WIDTH.region,
+      drawingId
     )
     setRegionTool(null)
     addItemAt(item, true)
@@ -501,6 +589,8 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
         }),
         kind === 'video' ? extractVideoPoster(file) : Promise.resolve(undefined)
       ])
+      const drawingId = activeDrawingIdRef.current
+      if (!drawingId) return
       const item = createBoardItem(
         {
           type: kind,
@@ -510,7 +600,8 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
           poster,
           color: cycleColor()
         },
-        DEFAULT_WIDTH[kind]
+        DEFAULT_WIDTH[kind],
+        drawingId
       )
       addItemAt(item, true)
       notify(kind === 'image' ? '图片已贴到图纸上' : '视频已贴到图纸上')
@@ -526,9 +617,12 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
     const anchor = clientPointToWorld(view, clientX, clientY)
     if (placingNow.type === 'note' || placingNow.type === 'pin') {
       setPlacing(null)
+      const drawingId = activeDrawingIdRef.current
+      if (!drawingId) return
       const item = createBoardItem(
         { type: placingNow.type, x: anchor.x, y: anchor.y, color: cycleColor() },
-        DEFAULT_WIDTH[placingNow.type]
+        DEFAULT_WIDTH[placingNow.type],
+        drawingId
       )
       addItemAt(item, true)
       return
@@ -578,28 +672,8 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
       notify('请选择 .dwg 或 .dxf 格式的 CAD 图纸。', 'error')
       return
     }
-    const hasDrawing = !!projectRef.current.drawing
-    if (hasDrawing && projectRef.current.items.length > 0) {
-      const ok = window.confirm('更换图纸会清空当前所有批注，确定要换吗？')
-      if (!ok) return
-    }
-    if (saveTimerRef.current !== null) {
-      window.clearTimeout(saveTimerRef.current)
-      saveTimerRef.current = null
-    }
-    // Wait for any in-flight PUT to land BEFORE the drawing endpoint clears the
-    // server-side items/view. Otherwise that older patch could restore old pins
-    // after the replacement and leave them anchored to the wrong coordinate system.
-    const waitStart = Date.now()
-    while (savingRef.current && Date.now() - waitStart < 6000) {
-      await new Promise((resolve) => window.setTimeout(resolve, 60))
-    }
-    try {
-      await flushSave()
-    } catch {
-      // A failed title patch should not stop a deliberate drawing replacement.
-    }
-    pendingRef.current = {}
+    setDrawingsOpen(false)
+    try { await settleSaves() } catch { /* 添加图纸不依赖当前保存是否成功 */ }
     setDrawingBusy({ fileName: file.name, percent: 0 })
     try {
       const response = await uploadDrawing(
@@ -610,15 +684,18 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
       )
       const next: Project = {
         ...response.project,
-        role: 'edit',
-        shareToken: projectRef.current.shareToken ?? response.project.shareToken
+        role: 'edit'
       }
       projectRef.current = next
       setProject(next)
+      setActiveDrawingId(response.drawing.id)
       setSelectedId(null)
       setPrintState(null)
+      setPrintMode(false)
+      setPlacing(null)
+      setRegionTool(null)
       setLoadState('loading')
-      notify(hasDrawing ? '图纸已更换，旧批注已清空' : '图纸已上传')
+      notify(`已添加图纸「${response.drawing.name}」`)
     } catch (error) {
       notify(errorMessage(error, '图纸上传失败，请重试'), 'error')
     } finally {
@@ -633,6 +710,53 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
     previewRunRef.current += 1
     setPrintState(null)
   }, [])
+
+  const switchDrawing = async (drawingId: string) => {
+    if (!drawingId) return
+    if (drawingBusy || uploadingMedia || deletingDrawingId || loadState === 'loading') {
+      notify('当前操作完成后再切换图纸', 'error')
+      return
+    }
+    setDrawingsOpen(false)
+    if (drawingId === activeDrawingId) return
+    await settleSaves()
+    setSelectedId(null)
+    setPlacing(null)
+    setRegionTool(null)
+    setPrintMode(false)
+    closePrint()
+    setView(null)
+    setLoadError(null)
+    setLoadState('loading')
+    setActiveDrawingId(drawingId)
+  }
+
+  const removeDrawing = async (drawing: Drawing) => {
+    if (role !== 'edit' || deletingDrawingId) return
+    const count = project.items.filter((item) => item.drawingId === drawing.id).length
+    const ok = window.confirm(`删除图纸「${drawing.name}」${count > 0 ? `会同时删除它上面的 ${count} 条批注` : ''}，确定删除吗？`)
+    if (!ok) return
+    setDeletingDrawingId(drawing.id)
+    try {
+      await settleSaves()
+      const response = await deleteDrawing(projectRef.current.id, drawing.id, accessKey)
+      pendingDrawingsRef.current.delete(drawing.id)
+      const next: Project = { ...response.project, role: 'edit' }
+      projectRef.current = next
+      setProject(next)
+      setSelectedId(null)
+      setPrintMode(false)
+      setPlacing(null)
+      setRegionTool(null)
+      closePrint()
+      if (activeDrawingIdRef.current === drawing.id) setActiveDrawingId(next.drawings[0]?.id ?? null)
+      notify(`图纸「${drawing.name}」已删除`)
+    } catch (error) {
+      notify(errorMessage(error, '删除图纸失败，请重试'), 'error')
+    } finally {
+      setDeletingDrawingId('')
+    }
+  }
 
   const startRegionTool = () => {
     if (!canAnnotate || loadState !== 'ready' || !view) return
@@ -662,12 +786,12 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
           cssWidth: request.cssWidth,
           cssHeight: request.cssHeight
         }
-        const include = projectRef.current.items.length > 0
+        const include = drawingItemsRef.current.length > 0
         const preview = await composePrintImage(
           session,
-          projectRef.current.items,
+          drawingItemsRef.current,
           include,
-          (assetId) => assetUrl(projectRef.current.id, accessKey, assetId)
+          assetUrlFor
         )
         if (runId !== printRunRef.current) return
         setPrintState({ status: 'ready', include, request, session, preview })
@@ -682,7 +806,7 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
         })
       }
     },
-    [accessKey]
+    [assetUrlFor]
   )
 
   const enterPrintMode = () => {
@@ -712,9 +836,9 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
     setPrintState({ ...current, include, previewLoading: true })
     void composePrintImage(
       current.session,
-      projectRef.current.items,
+      drawingItemsRef.current,
       include,
-      (assetId) => assetUrl(projectRef.current.id, accessKey, assetId)
+      assetUrlFor
     )
       .then((preview) => {
         if (runId !== previewRunRef.current) return
@@ -764,11 +888,11 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
 
   const deleteItem = (id: string) => {
     if (!canAnnotate) return
-    const item = projectRef.current.items.find((entry) => entry.id === id)
+    const item = drawingItemsRef.current.find((entry) => entry.id === id)
     if (!item) return
     const ok = window.confirm(`删除这条${ITEM_TYPE_LABEL[item.type]}批注？`)
     if (!ok) return
-    commitItems(projectRef.current.items.filter((entry) => entry.id !== id))
+    commitItems(drawingItemsRef.current.filter((entry) => entry.id !== id))
     setSelectedId(null)
     notify('已删除这条批注')
   }
@@ -839,13 +963,9 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
 
   /* -------------------------- Derived view data ------------------------- */
 
-  const activeItem = selectedId ? project.items.find((item) => item.id === selectedId) ?? null : null
-  const activeIndex = activeItem ? project.items.findIndex((item) => item.id === activeItem.id) : -1
-  const assetUrlFor = useCallback(
-    (assetId: string) => assetUrl(project.id, accessKey, assetId),
-    [project.id, accessKey]
-  )
-  const isBlocked = printMode || !!placing || !!uploadingMedia || !!drawingBusy || !!regionTool
+  const activeItem = selectedId ? drawingItems.find((item) => item.id === selectedId) ?? null : null
+  const activeIndex = activeItem ? drawingItems.findIndex((item) => item.id === activeItem.id) : -1
+  const isBlocked = printMode || !!placing || !!uploadingMedia || !!drawingBusy || !!deletingDrawingId || !!regionTool
   const title = project.title || '未命名图纸项目'
 
   const saveIndicator =
@@ -907,6 +1027,17 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
         <div className="topbar-actions">
           <button
             type="button"
+            className="btn subtle drawings-toggle"
+            onClick={() => setDrawingsOpen(true)}
+            aria-haspopup="dialog"
+            data-testid="drawings-button"
+          >
+            <FileText size={16} />
+            <span className="btn-label">图纸</span>
+            <span className="count-badge">{project.drawings.length}</span>
+          </button>
+          <button
+            type="button"
             className={`btn subtle panel-toggle${panelOpen ? ' is-active' : ''}`}
             onClick={() => setPanelOpen((open) => !open)}
             aria-expanded={panelOpen}
@@ -915,7 +1046,7 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
           >
             <MessageSquare size={16} />
             <span className="btn-label">批注</span>
-            <span className="count-badge">{project.items.length}</span>
+            <span className="count-badge">{drawingItems.length}</span>
           </button>
           <button
             type="button"
@@ -942,10 +1073,9 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
               className="btn primary share-button"
               onClick={() => setShareOpen(true)}
               data-testid="share-button"
-              disabled={!project.shareToken}
             >
               <Share2 size={16} />
-              <span className="btn-label">分享给设计方</span>
+              <span className="btn-label">分享给客户</span>
             </button>
           ) : role === 'comment' ? (
             <span className="readonly-badge commenter-badge" title="客户账号可以查看和添加批注，但不能更换图纸"><MessageSquare size={14} /> 客户可批注</span>
@@ -971,7 +1101,7 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
         {view ? (
           <BoardOverlay
             view={view}
-            items={project.items}
+            items={drawingItems}
             selectedId={selectedId}
             readOnly={role === 'view'}
             blocked={isBlocked}
@@ -1027,7 +1157,7 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
             <div className="loading-seal"><LoaderCircle size={28} className="spin" /></div>
             <span className="eyebrow">OPENING DRAWING</span>
             <h2>正在打开图纸</h2>
-            <p>{project.drawing?.name}</p>
+            <p>{activeDrawing?.name}</p>
             <span className="loading-sub">第一次会加载 DWG 解析器，稍等一下就好。</span>
           </div>
         ) : null}
@@ -1301,7 +1431,7 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
               <div className="panel-head">
                 <div className="panel-title">
                   <span className="eyebrow">WHITEBOARD</span>
-                  <h2>批注清单 <span className="panel-count">{project.items.length}</span></h2>
+                  <h2>批注清单 <span className="panel-count">{drawingItems.length}</span></h2>
                 </div>
                 <button type="button" className="icon-btn" aria-label="收起批注面板" onClick={() => setPanelOpen(false)}>
                   <X size={18} />
@@ -1329,7 +1459,7 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
               ) : null}
 
               <div className="panel-list">
-                {project.items.length === 0 ? (
+                {drawingItems.length === 0 ? (
                   <div className="empty-notes" data-testid="empty-notes">
                     <span className="empty-notes-icon"><StickyNote size={24} /></span>
                     <strong>{role === 'view' ? '设计方还没有留下批注' : '把“这里要什么”贴出来'}</strong>
@@ -1341,7 +1471,7 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
                   </div>
                 ) : (
                   <ol className="item-list" data-testid="item-list">
-                    {project.items.map((item, index) => {
+                    {drawingItems.map((item, index) => {
                       const palette = PALETTES[item.color ?? 'clay']
                       const label = ITEM_TYPE_LABEL[item.type]
                       const displayTitle = item.title.trim() || item.body.trim() || `未命名的${label}批注`
@@ -1394,10 +1524,10 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
 
               <div className="drawing-meta">
                 <span className="drawing-icon"><FileText size={18} /></span>
-                {project.drawing ? (
+                {activeDrawing ? (
                   <div className="drawing-copy">
-                    <strong title={project.drawing.name}>{project.drawing.name}</strong>
-                    <small>{project.drawing.ext.toUpperCase()} · {formatBytes(project.drawing.size)}</small>
+                    <strong title={activeDrawing.name}>{activeDrawing.name}</strong>
+                    <small>{activeDrawing.ext.toUpperCase()} · {formatBytes(activeDrawing.size)}</small>
                   </div>
                 ) : (
                   <div className="drawing-copy">
@@ -1406,8 +1536,8 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
                   </div>
                 )}
                 {role === 'edit' ? (
-                  <button type="button" className="text-btn" data-testid="replace-drawing" onClick={openDrawingPicker}>
-                    {project.drawing ? '更换' : '上传'}
+                  <button type="button" className="text-btn" data-testid="drawing-manager-link" onClick={() => setDrawingsOpen(true)}>
+                    管理图纸
                   </button>
                 ) : null}
               </div>
@@ -1424,7 +1554,7 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
             title="打开批注面板"
           >
             <MessageSquare size={18} /> 批注
-            <span>{project.items.length}</span>
+            <span>{drawingItems.length}</span>
           </button>
         ) : null}
       </main>
@@ -1457,14 +1587,81 @@ export default function Workspace({ initialProject, accessKey, role }: Workspace
         {saveState === 'saving' ? '正在保存' : saveState === 'saved' ? '已自动保存' : ''}
       </div>
 
-      {shareOpen && project.shareToken ? (
-        <ShareModal project={project} onClose={() => setShareOpen(false)} onToast={(message) => notify(message)} />
+      {drawingsOpen ? (
+        <div
+          className="modal-backdrop"
+          onMouseDown={(event) => { if (event.target === event.currentTarget) setDrawingsOpen(false) }}
+        >
+          <section className="modal-card drawings-modal" role="dialog" aria-modal="true" aria-label="项目图纸">
+            <header className="modal-head">
+              <div>
+                <span className="eyebrow">PROJECT FOLDER</span>
+                <h2>项目图纸</h2>
+              </div>
+              <button type="button" className="icon-btn modal-close" aria-label="关闭" onClick={() => setDrawingsOpen(false)}>
+                <X size={18} />
+              </button>
+            </header>
+            <p className="modal-lead">一个项目可以放多张图纸。每张图纸有自己的批注和上次视图，切换后互不影响。</p>
+            {project.drawings.length === 0 ? (
+              <div className="drawings-empty">这个项目还没有图纸。{role === 'edit' ? '从下面添加第一张。' : '请等项目负责人上传。'}</div>
+            ) : (
+              <div className="drawings-list">
+                {project.drawings.map((drawing, index) => {
+                  const count = project.items.filter((item) => item.drawingId === drawing.id).length
+                  const current = drawing.id === activeDrawing?.id
+                  const removing = deletingDrawingId === drawing.id
+                  return (
+                    <div className={`drawing-row${current ? ' is-active' : ''}`} key={drawing.id} data-testid="drawing-row">
+                      <button
+                        type="button"
+                        className="drawing-row-main"
+                        onClick={() => void switchDrawing(drawing.id)}
+                        disabled={!!deletingDrawingId || !!drawingBusy}
+                        aria-current={current ? 'true' : undefined}
+                      >
+                        <span className="drawing-row-index">{String(index + 1).padStart(2, '0')}</span>
+                        <span className="drawing-row-copy">
+                          <strong>{drawing.name}</strong>
+                          <small>{drawing.ext.toUpperCase()} · {formatBytes(drawing.size)} · {count} 条批注</small>
+                        </span>
+                        <span className="drawing-row-state">{removing ? '删除中…' : current ? '当前图纸' : '打开'}</span>
+                      </button>
+                      {role === 'edit' ? (
+                        <button
+                          type="button"
+                          className="icon-btn drawing-row-delete"
+                          onClick={() => void removeDrawing(drawing)}
+                          disabled={removing || !!drawingBusy}
+                          aria-label={`删除图纸 ${drawing.name}`}
+                          title="删除图纸"
+                        ><Trash2 size={16} /></button>
+                      ) : null}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+            {role === 'edit' ? (
+              <div className="drawings-modal-foot">
+                <button type="button" className="btn primary" onClick={openDrawingPicker} disabled={!!drawingBusy || !!deletingDrawingId} data-testid="add-drawing-button">
+                  <Plus size={16} /> 添加图纸
+                </button>
+                <span>支持 DWG / DXF；添加新图纸不会清空其他图纸的批注。</span>
+              </div>
+            ) : null}
+          </section>
+        </div>
+      ) : null}
+
+      {shareOpen ? (
+        <ShareModal project={project} accessKey={accessKey} onClose={() => setShareOpen(false)} onToast={(message) => notify(message)} />
       ) : null}
       {helpOpen ? <HelpModal onClose={() => setHelpOpen(false)} /> : null}
       {printState ? (
         <PrintModal
           state={printState}
-          itemCount={project.items.length}
+          itemCount={drawingItems.length}
           projectTitle={title}
           onClose={closePrint}
           onToggleInclude={toggleIncludeAnnotations}

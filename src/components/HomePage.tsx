@@ -6,6 +6,7 @@ import {
   Check,
   Clock3,
   FileText,
+  FolderOpen,
   Image as ImageIcon,
   Layers3,
   Link2,
@@ -21,6 +22,7 @@ import {
 } from 'lucide-react'
 import { Wordmark } from './Logo'
 import {
+  deleteProject,
   errorToMessage,
   formatBytes,
   forgetLocalProject,
@@ -59,27 +61,43 @@ function relativeTime(iso: string): string {
   return new Date(time).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' })
 }
 
-function ProjectGrid({ projects, clientMode }: { projects: ProjectSummary[]; clientMode: boolean }) {
+interface ProjectGridProps {
+  projects: ProjectSummary[]
+  clientMode: boolean
+  canDelete: boolean
+  deletingId: string
+  onDelete: (project: ProjectSummary) => void
+}
+
+function ProjectGrid({ projects, clientMode, canDelete, deletingId, onDelete }: ProjectGridProps) {
   return (
     <div className="project-grid">
       {projects.map((project) => (
-        <a
-          className="project-card"
-          href={withBase(`/p/${project.id}`)}
-          key={project.id}
-          data-testid="project-card"
-        >
-          <span className="project-card-icon"><FileText size={22} /></span>
-          <span className="project-card-copy">
-            <strong>{project.title || '未命名图纸项目'}</strong>
-            <small>{project.drawingName || '尚未上传图纸'}</small>
-            <span className="project-card-meta">
-              <Clock3 size={12} /> {relativeTime(project.updatedAt)}更新
-              <i>·</i> {project.itemCount} 条批注
+        <div className="project-card" key={project.id} data-testid="project-card">
+          <a className="project-card-main" href={withBase(`/p/${project.id}`)}>
+            <span className="project-card-icon"><FolderOpen size={22} /></span>
+            <span className="project-card-copy">
+              <strong>{project.title || '未命名图纸项目'}</strong>
+              <small>{project.drawingCount ?? 0} 张图纸{project.drawingName ? ` · ${project.drawingName}` : ''}</small>
+              <span className="project-card-meta">
+                <Clock3 size={12} /> {relativeTime(project.updatedAt)}更新
+                <i>·</i> {project.itemCount} 条批注
+              </span>
             </span>
-          </span>
-          <span className="project-card-go">{clientMode ? '查看并批注' : '继续编辑'} <ArrowRight size={15} /></span>
-        </a>
+            <span className="project-card-go">{clientMode ? '查看并批注' : '继续编辑'} <ArrowRight size={15} /></span>
+          </a>
+          {canDelete ? (
+            <button
+              type="button"
+              className="icon-btn project-delete"
+              aria-label={`删除项目 ${project.title || '未命名图纸项目'}`}
+              title="删除项目"
+              onClick={() => onDelete(project)}
+              disabled={deletingId === project.id}
+              data-testid="project-delete"
+            ><Trash2 size={16} /></button>
+          ) : null}
+        </div>
       ))}
     </div>
   )
@@ -99,6 +117,7 @@ export default function HomePage({ upload, error, onStart, onOpenRecord }: HomeP
   const [serverError, setServerError] = useState('')
   const [serverRound, setServerRound] = useState(0)
   const [signingOut, setSigningOut] = useState(false)
+  const [deletingId, setDeletingId] = useState('')
   const busy = upload !== null
 
   const visibleError = localError || error
@@ -154,6 +173,21 @@ export default function HomePage({ upload, error, onStart, onOpenRecord }: HomeP
     setSigningOut(true)
     try { await logoutAccount() } catch { /* reload shows the real login state */ }
     window.location.assign(withBase('/'))
+  }
+
+  const removeProject = async (project: ProjectSummary) => {
+    if (deletingId) return
+    const ok = window.confirm(`删除项目「${project.title || '未命名图纸项目'}」？这个项目里的全部图纸、批注、分享链接和客户授权都会一起删除，且无法恢复。`)
+    if (!ok) return
+    setDeletingId(project.id)
+    try {
+      await deleteProject(project.id, '')
+      setServerProjects((current) => current.filter((entry) => entry.id !== project.id))
+    } catch (caught) {
+      window.alert(errorToMessage(caught, '项目删除失败，请重试'))
+    } finally {
+      setDeletingId('')
+    }
   }
 
   return (
@@ -220,7 +254,7 @@ export default function HomePage({ upload, error, onStart, onOpenRecord }: HomeP
             </div>
             <div className="client-pass-rule" />
             <p>项目范围由项目负责人分配；每次打开项目，都会按当前登录账号的权限放行。</p>
-            <div className="client-pass-meta"><span>登录名</span><code>{account?.username || '—'}</code></div>
+            <div className="client-pass-meta"><span>{account?.phone ? '手机号' : '登录名'}</span><code>{account?.phone || account?.username || '—'}</code></div>
             <div className="client-pass-meta"><span>已分配项目</span><b>{serverLoading ? '读取中…' : `${serverProjects.length} 个`}</b></div>
           </section>
         </main>
@@ -400,7 +434,13 @@ export default function HomePage({ upload, error, onStart, onOpenRecord }: HomeP
               <span>{clientMode ? '请联系项目负责人开通项目权限。' : '上传一张 CAD 图纸，开始第一份设计沟通。'}</span>
             </div>
           ) : (
-            <ProjectGrid projects={serverProjects} clientMode={clientMode} />
+            <ProjectGrid
+              projects={serverProjects}
+              clientMode={clientMode}
+              canDelete={accountMode && !clientMode}
+              deletingId={deletingId}
+              onDelete={(project) => void removeProject(project)}
+            />
           )}
         </section>
       ) : records.length > 0 ? (

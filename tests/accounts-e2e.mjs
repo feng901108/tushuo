@@ -61,6 +61,13 @@ let adminCookie = ''
 let projectId = ''
 let clientUsername = 'client-e2e'
 let clientPassword = ''
+const clientPhone = '13800138000'
+let lastSmsCode = ''
+
+function pageGuard(page, label) {
+  page.on('console', (message) => { if (message.type() === 'error') consoleErrors.push(`${label}: ${message.text()}`) })
+  page.on('pageerror', (error) => consoleErrors.push(`${label}: ${error.stack || String(error)}`))
+}
 
 async function json(pathname, { cookie, method = 'GET', body } = {}) {
   const response = await fetch(`${base}${pathname}`, {
@@ -92,8 +99,9 @@ async function waitSaved(page, timeout = 20000) {
 }
 
 async function loginThroughUi(page, { admin = false, username, password }) {
-  await page.waitForSelector('[data-testid="login-username"]')
+  await page.waitForSelector('[data-testid="admin-entry-toggle"]')
   if (admin) await page.locator('[data-testid="admin-entry-toggle"]').click()
+  await page.waitForSelector('[data-testid="login-username"]')
   await page.locator('[data-testid="login-username"]').fill(username)
   await page.locator('[data-testid="login-password"]').fill(password)
   await page.locator('[data-testid="login-submit"]').click()
@@ -156,7 +164,12 @@ try {
     feishuConfig: {
       appId: 'cli_e2e_accounts', appSecret: 'secret', redirectUri: `${base}/api/auth/feishu/callback`,
       apiBase: mockOrigin, tenantKey: 'tk_e2e'
-    }
+    },
+    smsConfig: {
+      secretId: 'e2e-secret-id', secretKey: 'e2e-secret-key', region: 'ap-guangzhou',
+      sdkAppId: 'e2e-sms-app', signName: 'E2E 测试签名', templateId: 'e2e-template'
+    },
+    smsSend: async (_phone, code) => { lastSmsCode = code }
   })
   appServer = app.listen(port, '127.0.0.1')
   await once(appServer, 'listening')
@@ -168,8 +181,12 @@ try {
   projectId = result.data.project.id
   const drawing = new FormData()
   drawing.append('file', new Blob([await (await import('node:fs/promises')).readFile(path.join(ROOT, 'demo', 'tea-bar-sample.dxf'))], { type: 'application/octet-stream' }), 'tea-bar-sample.dxf')
-  let uploaded = await fetch(`${base}/api/projects/${projectId}/drawing`, { method: 'POST', headers: { cookie: adminCookie }, body: drawing })
-  assert.equal(uploaded.status, 200, await uploaded.text())
+  let uploaded = await fetch(`${base}/api/projects/${projectId}/drawings`, { method: 'POST', headers: { cookie: adminCookie }, body: drawing })
+  assert.equal(uploaded.status, 201, await uploaded.text())
+  const drawing2 = new FormData()
+  drawing2.append('file', new Blob([await (await import('node:fs/promises')).readFile(path.join(ROOT, 'demo', 'tea-bar-sample.dxf'))], { type: 'application/octet-stream' }), 'tea-bar-second-floor.dxf')
+  uploaded = await fetch(`${base}/api/projects/${projectId}/drawings`, { method: 'POST', headers: { cookie: adminCookie }, body: drawing2 })
+  assert.equal(uploaded.status, 201, await uploaded.text())
 
   browser = await chromium.launch({ headless: true, executablePath: findBrowser(), args: ['--no-sandbox', '--disable-dev-shm-usage'] })
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN' })
@@ -200,6 +217,7 @@ try {
   await page.waitForSelector('.admin-client-modal')
   await page.locator('[data-testid="client-display-name"]').fill('合作方 · 李工')
   await page.locator('[data-testid="client-username"]').fill(clientUsername)
+  await page.locator('[data-testid="client-phone"]').fill(clientPhone)
   await page.locator('.admin-field').filter({ hasText: '单位 / 备注' }).locator('input').fill('景观合作工作室')
   await page.locator('.admin-project-option input').first().check()
   await page.screenshot({ path: path.join(ARTIFACTS, 'auth-04-admin-create-client.png'), fullPage: true })
@@ -220,10 +238,14 @@ try {
   await page.locator('.admin-header a.btn').click()
   await page.waitForSelector('[data-testid="home-logout"]', { timeout: 20000 })
   await page.locator('[data-testid="home-logout"]').click()
-  await page.waitForSelector('[data-testid="login-username"]', { timeout: 20000 })
-  await page.locator('[data-testid="login-username"]').fill(clientUsername)
-  await page.locator('[data-testid="login-password"]').fill(clientPassword)
-  await page.locator('[data-testid="login-submit"]').click()
+  await page.waitForSelector('[data-testid="login-phone"]', { timeout: 20000 })
+  await page.locator('[data-testid="login-phone"]').fill(clientPhone)
+  lastSmsCode = ''
+  await page.locator('[data-testid="send-sms-code"]').click()
+  for (let i = 0; i < 80 && !lastSmsCode; i += 1) await sleep(100)
+  assert.match(lastSmsCode, /^\d{6}$/)
+  await page.locator('[data-testid="login-sms-code"]').fill(lastSmsCode)
+  await page.locator('[data-testid="sms-login-submit"]').click()
   await page.waitForSelector('[data-testid="project-card"]', { timeout: 20000 })
   assert.equal(await page.locator('[data-testid="home-upload-button"]').count(), 0, '客户首页不能上传新项目')
   assert.equal(await page.locator('[data-testid="admin-link"]').count(), 0, '客户首页不能看到后台入口')
@@ -242,7 +264,7 @@ try {
     await page.waitForTimeout(350)
   }
   assert.equal(await page.locator('[data-testid="add-note"]').count(), 1, '客户可以添加批注')
-  assert.equal(await page.locator('[data-testid="replace-drawing"]').count(), 0, '客户不能更换图纸')
+  assert.equal(await page.locator('[data-testid="drawing-manager-link"]').count(), 0, '客户不能删除或管理图纸')
   await page.locator('[data-testid="add-note"]').click()
   await page.waitForSelector('[data-testid="placement-shield"]')
   const stage = await page.locator('[data-testid="stage"]').boundingBox()
@@ -258,6 +280,25 @@ try {
   assert.equal(afterNote.status, 200)
   assert.ok(afterNote.data.project.items.some((item) => item.title === '客户意见：入口坡道'))
   console.log('[accounts-e2e] client project scope + annotation ok')
+
+  // 客户可以在两张图纸之间切换，但不能添加或删除图纸。
+  await page.locator('[data-testid="drawings-button"]').click()
+  await page.waitForSelector('.drawings-modal')
+  assert.equal(await page.locator('[data-testid="drawing-row"]').count(), 2)
+  assert.equal(await page.locator('[data-testid="add-drawing-button"]').count(), 0, '客户不能添加图纸')
+  assert.equal(await page.locator('.drawing-row-delete').count(), 0, '客户不能删除图纸')
+  await page.locator('.drawing-row-main').filter({ hasText: 'tea-bar-second-floor.dxf' }).click()
+  await page.waitForFunction(() => document.querySelector('.drawing-copy strong')?.textContent?.includes('tea-bar-second-floor.dxf'), null, { timeout: 120000 })
+  await page.waitForFunction(() => !!document.querySelector('.view-tools') && !document.querySelector('[data-testid="cad-loading"]'), null, { timeout: 120000 })
+  await page.waitForSelector('[data-testid="empty-notes"]', { timeout: 30000 })
+  assert.equal(await page.locator('.board-item').count(), 0, '第二张图纸不应出现第一张的批注')
+  await page.locator('[data-testid="drawings-button"]').click()
+  await page.waitForSelector('.drawings-modal')
+  await page.locator('.drawing-row-main').filter({ hasText: 'tea-bar-sample.dxf' }).click()
+  await page.waitForFunction(() => document.querySelector('.drawing-copy strong')?.textContent?.trim() === 'tea-bar-sample.dxf', null, { timeout: 120000 })
+  await page.waitForFunction(() => !!document.querySelector('.view-tools') && !document.querySelector('[data-testid="cad-loading"]'), null, { timeout: 120000 })
+  await page.waitForSelector('.board-item .item-card', { state: 'visible', timeout: 30000 })
+  console.log('[accounts-e2e] client drawing switch + folder boundary ok')
 
   await page.goto(`${base}/admin`, { waitUntil: 'domcontentloaded' })
   await page.waitForSelector('.admin-denied', { timeout: 20000 })
@@ -294,7 +335,118 @@ try {
   await page.screenshot({ path: path.join(ARTIFACTS, 'auth-10-admin-team.png'), fullPage: true })
   console.log('[accounts-e2e] admin team role control ok')
 
-  assert.deepEqual(consoleErrors, [], `browser errors:\n${consoleErrors.join('\n')}`)
+
+  // 7. 管理员：添加第三张图纸、删除它；图纸和项目删除入口可用。
+  await page.locator('.admin-header a.btn').click()
+  await page.waitForSelector('[data-testid="project-card"]', { timeout: 20000 })
+  await page.locator('[data-testid="project-card"] .project-card-main').click()
+  await page.waitForSelector('[data-testid="workspace"]', { timeout: 20000 })
+  await page.waitForSelector('[data-testid="board-overlay"]', { timeout: 120000 })
+  await page.locator('[data-testid="drawings-button"]').click()
+  await page.waitForSelector('.drawings-modal')
+  assert.equal(await page.locator('[data-testid="drawing-row"]').count(), 2)
+  assert.equal(await page.locator('[data-testid="add-drawing-button"]').count(), 1)
+  assert.equal(await page.locator('.drawing-row-delete').count(), 2)
+  await page.waitForTimeout(260)
+  await page.screenshot({ path: path.join(ARTIFACTS, 'auth-11-drawings-modal.png'), fullPage: true })
+  const thirdBytes = await (await import('node:fs/promises')).readFile(path.join(ROOT, 'demo', 'tea-bar-sample.dxf'))
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.locator('[data-testid="add-drawing-button"]').click()
+  ])
+  await chooser.setFiles({ name: 'third-plan.dxf', mimeType: 'image/vnd.dxf', buffer: thirdBytes })
+  await page.waitForFunction(() => document.querySelector('[data-testid="drawings-button"] .count-badge')?.textContent?.trim() === '3', null, { timeout: 120000 })
+  await page.waitForFunction(() => document.querySelector('.drawing-copy strong')?.textContent?.includes('third-plan.dxf'), null, { timeout: 120000 })
+  await page.locator('[data-testid="drawings-button"]').click()
+  await page.waitForSelector('.drawings-modal')
+  assert.equal(await page.locator('[data-testid="drawing-row"]').count(), 3)
+  page.once('dialog', (dialog) => { void dialog.accept() })
+  await page.locator('[data-testid="drawing-row"]').filter({ hasText: 'third-plan.dxf' }).locator('.drawing-row-delete').click()
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="drawing-row"]').length === 2, null, { timeout: 30000 })
+  await page.locator('.drawings-modal .modal-close').click()
+  assert.equal(await page.locator('.drawings-modal').count(), 0)
+  console.log('[accounts-e2e] admin add/delete drawing ok')
+
+  // 8. 外部分享：无密码只读；有密码链接需要解锁；分享链接可删除。
+  await page.locator('[data-testid="share-button"]').click()
+  await page.waitForSelector('.share-modal')
+  await page.waitForSelector('[data-testid="share-create-submit"]')
+  await page.locator('[data-testid="share-label"]').fill('E2E 公开链接')
+  await page.locator('[data-testid="share-create-submit"]').click()
+  await page.waitForSelector('[data-testid="share-row"]', { timeout: 20000 })
+  const a = page.locator('[data-testid="share-row"]').filter({ hasText: 'E2E 公开链接' })
+  const publicShareLink = await a.locator('.share-link-input input').inputValue()
+  assert.match(publicShareLink, /\/s\/sh_/)
+  await page.screenshot({ path: path.join(ARTIFACTS, 'auth-12-share-modal.png'), fullPage: true })
+  await page.locator('.share-modal .modal-close').click()
+
+  const publicContext = await browser.newContext({ viewport: { width: 1440, height: 950 }, locale: 'zh-CN' })
+  const publicPage = await publicContext.newPage()
+  await pageGuard(publicPage, 'public-share')
+  await publicPage.goto(publicShareLink, { waitUntil: 'domcontentloaded' })
+  await publicPage.waitForSelector('[data-testid="workspace"]', { timeout: 30000 })
+  await publicPage.waitForSelector('[data-testid="board-overlay"]', { timeout: 120000 })
+  assert.equal(await publicPage.locator('[data-testid="add-image"]').count(), 0)
+  assert.equal(await publicPage.locator('[data-testid="share-button"]').count(), 0)
+  assert.equal(await publicPage.locator('.readonly-badge').count(), 1)
+  await publicPage.screenshot({ path: path.join(ARTIFACTS, 'auth-13-public-share.png'), fullPage: true })
+  await publicContext.close()
+  console.log('[accounts-e2e] public no-password share ok')
+
+  await page.locator('[data-testid="share-button"]').click()
+  await page.waitForSelector('.share-modal')
+  await page.locator('[data-testid="share-label"]').fill('E2E 密码链接')
+  await page.locator('[data-testid="share-create-password"]').fill('share-e2e-pass')
+  await page.locator('[data-testid="share-expiry"]').selectOption('1d')
+  await page.locator('[data-testid="share-create-submit"]').click()
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="share-row"]').length === 2, null, { timeout: 20000 })
+  const passwordShareRow = page.locator('[data-testid="share-row"]').filter({ hasText: 'E2E 密码链接' })
+  const passwordShareLink = await passwordShareRow.locator('.share-link-input input').inputValue()
+  await page.locator('.share-modal .modal-close').click()
+
+  const lockedContext = await browser.newContext({ viewport: { width: 1300, height: 900 }, locale: 'zh-CN' })
+  const lockedPage = await lockedContext.newPage()
+  await pageGuard(lockedPage, 'password-share')
+  await lockedPage.goto(passwordShareLink, { waitUntil: 'domcontentloaded' })
+  await lockedPage.waitForSelector('[data-testid="public-share-gate"]', { timeout: 20000 })
+  await lockedPage.locator('[data-testid="share-password"]').fill('wrong-password')
+  await lockedPage.locator('[data-testid="share-unlock-submit"]').click()
+  await lockedPage.waitForSelector('.access-gate-error-text', { timeout: 10000 })
+  assert.match(await lockedPage.locator('.access-gate-error-text').innerText(), /密码/)
+  await lockedPage.locator('[data-testid="share-password"]').fill('share-e2e-pass')
+  await lockedPage.locator('[data-testid="share-unlock-submit"]').click()
+  await lockedPage.waitForSelector('[data-testid="workspace"]', { timeout: 30000 })
+  await lockedPage.waitForSelector('[data-testid="board-overlay"]', { timeout: 120000 })
+  assert.equal(await lockedPage.locator('.readonly-badge').count(), 1)
+  await lockedPage.screenshot({ path: path.join(ARTIFACTS, 'auth-14-password-share.png'), fullPage: true })
+  await lockedContext.close()
+  console.log('[accounts-e2e] password-protected public share ok')
+
+  await page.locator('[data-testid="share-button"]').click()
+  await page.waitForSelector('.share-modal')
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="share-row"]').length === 2, null, { timeout: 20000 })
+  page.once('dialog', (dialog) => { void dialog.accept() })
+  await page.locator('[data-testid="share-row"]').filter({ hasText: 'E2E 公开链接' }).locator('[data-testid="share-delete"]').click()
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="share-row"]').length === 1, null, { timeout: 20000 })
+  await page.locator('.share-modal .modal-close').click()
+  const deletedShare = await fetch(`${base}/api/public/shares/${new URL(publicShareLink).pathname.split('/').pop()}`)
+  assert.equal(deletedShare.status, 404)
+  console.log('[accounts-e2e] delete share link ok')
+
+  // 9. 项目删除入口：确认后项目从首页消失，客户授权一并清掉。
+  await page.goto(`${base}/`, { waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('[data-testid="project-card"]', { timeout: 20000 })
+  assert.equal(await page.locator('[data-testid="project-delete"]').count(), 1)
+  page.once('dialog', (dialog) => { void dialog.accept() })
+  await page.locator('[data-testid="project-delete"]').click()
+  await page.waitForSelector('.project-empty', { timeout: 20000 })
+  const afterProjectDelete = await json('/api/admin/overview', { cookie: adminCookie })
+  assert.equal(afterProjectDelete.data.projects.length, 0)
+  assert.deepEqual(afterProjectDelete.data.clients.find((client) => client.username === clientUsername)?.projectIds, [])
+  console.log('[accounts-e2e] project delete + authorization cleanup ok')
+
+  const unexpectedErrors = consoleErrors.filter((message) => !/^password-share: Failed to load resource:.*401/.test(message))
+  assert.deepEqual(unexpectedErrors, [], `browser errors:\n${unexpectedErrors.join('\n')}`)
   console.log('\n[accounts-e2e] PASS: login, admin client management, client annotation and Feishu OAuth verified.')
 } catch (error) {
   console.error('\n[accounts-e2e] FAILED:', error)
