@@ -6,6 +6,7 @@ import Workspace from './components/Workspace'
 import AdminPage from './components/AdminPage'
 import PublicSharePage from './components/PublicSharePage'
 import { BrandMark, Wordmark } from './components/Logo'
+import ThemeToggle from './components/ThemeToggle'
 import { useAuth } from './auth'
 import {
   createProject,
@@ -82,6 +83,7 @@ function ProjectGate({ route }: { route: RouteInfo }) {
   if (state.status === 'loading') {
     return (
       <div className="gate-screen">
+        <ThemeToggle className="theme-corner" />
         <BrandMark size={48} />
         <span className="eyebrow">TUSHUO</span>
         <h1>正在打开项目…</h1>
@@ -93,6 +95,7 @@ function ProjectGate({ route }: { route: RouteInfo }) {
   if (state.status === 'error' || !state.project || (!state.key && !signedIn)) {
     return (
       <div className="gate-screen is-error">
+        <ThemeToggle className="theme-corner" />
         <span className="gate-icon"><AlertCircle size={28} /></span>
         <span className="eyebrow">NOT FOUND</span>
         <h1>这个项目打不开</h1>
@@ -157,6 +160,7 @@ export default function App() {
   if (route.kind === 'invalid') {
     return (
       <div className="gate-screen is-error">
+        <ThemeToggle className="theme-corner" />
         <Wordmark compact />
         <span className="eyebrow">404</span>
         <h1>这里没有图纸</h1>
@@ -171,6 +175,7 @@ export default function App() {
   if (route.kind === 'legacyShare') {
     return (
       <div className="gate-screen is-error">
+        <ThemeToggle className="theme-corner" />
         <Wordmark compact />
         <span className="eyebrow">SHARE LINK RETIRED</span>
         <h1>旧分享链接已失效</h1>

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { ArrowRight, ExternalLink, LoaderCircle, LockKeyhole, ShieldCheck } from 'lucide-react'
 import { BrandMark } from './components/Logo'
+import ThemeToggle from './components/ThemeToggle'
 import {
   errorToMessage,
   feishuLoginUrl,
@@ -191,6 +192,7 @@ export default function AccessGate({ children }: { children: ReactNode }) {
 
   return (
     <div className="access-gate" data-testid="access-gate">
+      <ThemeToggle className="theme-corner" />
       <div className="access-gate-glow" aria-hidden="true" />
       <section className="access-gate-card" aria-label="图说登录">
         <div className="access-gate-brand">

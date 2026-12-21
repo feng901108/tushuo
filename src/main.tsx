@@ -2,7 +2,11 @@ import { createRoot } from 'react-dom/client'
 import App from './App'
 import AccessGate from './AccessGate'
 import { getPathRole } from './api'
+import { initTheme } from './theme'
 import './styles.css'
+import './graphite.css'
+
+initTheme()
 
 const route = getPathRole(window.location.pathname)
 const publicShare = route.kind === 'publicShare' || route.kind === 'legacyShare'

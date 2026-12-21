@@ -450,6 +450,33 @@ export function centerOnPoint(view: AcTrView2d, point: { x: number; y: number })
   }
 }
 
+/**
+ * True when the current viewport contains the whole drawing extents (with a
+ * little breathing room), i.e. the user is looking at a fitted view. Used to
+ * keep a fitted drawing fitted when the desktop review dock narrows the canvas,
+ * without ever resetting a zoomed-in / panned view.
+ */
+export function isDrawingFullyVisible(view: AcTrView2d, tolerance = 0.03): boolean {
+  try {
+    const box = getViewBox(view)
+    const extents = (view as any).getDrawingExtents?.()
+    if (!box || !extents?.min || !extents?.max) return false
+    const width = extents.max.x - extents.min.x
+    const height = extents.max.y - extents.min.y
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return false
+    const tx = width * tolerance
+    const ty = height * tolerance
+    return (
+      box.minX <= extents.min.x + tx &&
+      box.maxX >= extents.max.x - tx &&
+      box.minY <= extents.min.y + ty &&
+      box.maxY >= extents.max.y - ty
+    )
+  } catch {
+    return false
+  }
+}
+
 /** Convert a browser client point to CAD world coordinates. */
 export function clientPointToWorld(view: AcTrView2d, clientX: number, clientY: number): { x: number; y: number } {
   const rect = view.canvas.getBoundingClientRect()

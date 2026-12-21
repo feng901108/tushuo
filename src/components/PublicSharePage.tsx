@@ -5,6 +5,7 @@ import { ApiError, errorToMessage, getPublicShare, unlockPublicShare, withBase }
 import type { PublicShareResponse } from '../api'
 import type { Project } from '../types'
 import { BrandMark } from './Logo'
+import ThemeToggle from './ThemeToggle'
 import Workspace from './Workspace'
 
 type ShareState = 'loading' | 'password' | 'ready' | 'error'
@@ -71,6 +72,7 @@ export default function PublicSharePage({ token }: { token: string }) {
   if (state === 'loading') {
     return (
       <div className="access-gate public-share-gate">
+        <ThemeToggle className="theme-corner" />
         <div className="access-gate-glow" aria-hidden="true" />
         <div className="access-gate-loading" role="status"><LoaderCircle size={18} className="spin" /> 正在打开分享…</div>
       </div>
@@ -81,6 +83,7 @@ export default function PublicSharePage({ token }: { token: string }) {
     const expired = errorStatus === 410
     return (
       <div className="access-gate public-share-gate">
+        <ThemeToggle className="theme-corner" />
         <div className="access-gate-glow" aria-hidden="true" />
         <section className="access-gate-card" aria-label="分享链接">
           <div className="access-gate-brand">
@@ -105,6 +108,7 @@ export default function PublicSharePage({ token }: { token: string }) {
 
   return (
     <div className="access-gate public-share-gate" data-testid="public-share-gate">
+      <ThemeToggle className="theme-corner" />
       <div className="access-gate-glow" aria-hidden="true" />
       <section className="access-gate-card" aria-label="输入查看密码">
         <div className="access-gate-brand">

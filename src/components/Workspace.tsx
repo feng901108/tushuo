@@ -50,6 +50,7 @@ import {
   getViewBox,
   initCadEngine,
   installWheelZoom,
+  isDrawingFullyVisible,
   loadCadDrawing,
   zoomBy
 } from '../cad/engine'
@@ -64,6 +65,7 @@ import RegionDrawLayer from '../cad/RegionDrawLayer'
 import type { RegionShape } from '../cad/RegionDrawLayer'
 import type { PrintSelectionResult } from './PrintSelection'
 import { Wordmark } from './Logo'
+import ThemeToggle from './ThemeToggle'
 import { HelpModal, PrintModal, ShareModal } from './Modals'
 import type { PrintUiState } from './Modals'
 
@@ -403,6 +405,63 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
     if (!view) return
     return installWheelZoom(view)
   }, [view])
+
+  // Desktop review dock / window resize changes the canvas host width; the CAD
+  // viewer auto-resizes its projection but keeps the old zoom, which would crop
+  // a view that used to show the whole drawing. Keep a *fitted* view fitted
+  // (after the viewer has refreshed its internal size) and leave zoomed-in or
+  // panned views exactly where the user put them.
+  useEffect(() => {
+    const host = hostRef.current
+    if (!view || !host || loadState !== 'ready') return
+    let lastWidth = host.clientWidth
+    let lastHeight = host.clientHeight
+    let fitted = isDrawingFullyVisible(view)
+    let raf = 0
+    let settling = false
+    let refit = false
+
+    const settle = (tries: number) => {
+      // The viewer's own ResizeObserver refreshes view.width/height on the next
+      // tick; wait for that before (optionally) calling the existing zoomTo fit.
+      const synced = Math.floor(view.width) === host.clientWidth && Math.floor(view.height) === host.clientHeight
+      if (!synced && tries < 40) {
+        raf = requestAnimationFrame(() => settle(tries + 1))
+        return
+      }
+      raf = 0
+      settling = false
+      if (refit) fitDrawing(view)
+      refit = false
+      fitted = isDrawingFullyVisible(view)
+    }
+
+    const observer = new ResizeObserver(() => {
+      const width = host.clientWidth
+      const height = host.clientHeight
+      if (width === lastWidth && height === lastHeight) return
+      lastWidth = width
+      lastHeight = height
+      if (!width || !height) return
+      refit = fitted && window.innerWidth >= 1200
+      settling = true
+      if (raf) cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(() => settle(0))
+    })
+
+    // While a resize is settling the viewport is mid-crop; don't let that
+    // overwrite the pre-resize "fitted" reading until refit/measure completes.
+    const onViewChanged = () => {
+      if (!settling) fitted = isDrawingFullyVisible(view)
+    }
+    view.events.viewChanged.addEventListener(onViewChanged)
+    observer.observe(host)
+    return () => {
+      observer.disconnect()
+      view.events.viewChanged.removeEventListener(onViewChanged)
+      if (raf) cancelAnimationFrame(raf)
+    }
+  }, [view, loadState])
 
   useEffect(() => {
     if (!view || !(view as unknown as { __flyfish?: boolean }).__flyfish) return
@@ -1048,6 +1107,7 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
             <span className="btn-label">批注</span>
             <span className="count-badge">{drawingItems.length}</span>
           </button>
+          <ThemeToggle />
           <button
             type="button"
             className="icon-btn help-button"
@@ -1085,7 +1145,65 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
         </div>
       </header>
 
-      <main
+      <div className="ws-body">
+        <aside className="ws-left" aria-label="图纸目录">
+          <a className="l-back" href={withBase('/')}>
+            <ArrowLeft size={15} /> 所有项目
+          </a>
+          <div className="l-project">
+            <span className="l-eyebrow">项目 / PROJECT</span>
+            <div className="l-name">{title}</div>
+            <span className="l-id">{project.id}</span>
+          </div>
+          <div className="l-sec">
+            <div className="l-sec-head"><span>图纸</span><span>{project.drawings.length} 张</span></div>
+            {project.drawings.length === 0 ? (
+              <p className="l-empty">还没有图纸</p>
+            ) : project.drawings.map((drawing, index) => {
+              const count = project.items.filter((item) => item.drawingId === drawing.id).length
+              const current = drawing.id === activeDrawing?.id
+              return (
+                <button
+                  type="button"
+                  key={drawing.id}
+                  className={`sheet-item${current ? ' is-active' : ''}`}
+                  onClick={() => { if (!current) void switchDrawing(drawing.id) }}
+                  disabled={!!drawingBusy || !!deletingDrawingId || loadState === 'loading'}
+                  aria-current={current ? 'true' : undefined}
+                >
+                  <span className="sheet-no">{String(index + 1).padStart(2, '0')}</span>
+                  <span className="sheet-title">{drawing.name}</span>
+                  <span className="sheet-count">{count} 条</span>
+                </button>
+              )
+            })}
+            {role === 'edit' ? (
+              <button
+                type="button"
+                className="sheet-add"
+                onClick={openDrawingPicker}
+                disabled={!!drawingBusy || !!deletingDrawingId}
+              >
+                <Plus size={15} /> 添加图纸
+              </button>
+            ) : null}
+          </div>
+          <div className="l-sec">
+            <div className="l-sec-head"><span>图纸信息</span></div>
+            <dl className="l-meta">
+              <div><dt>格式</dt><dd>{activeDrawing ? activeDrawing.ext.toUpperCase() : '—'}</dd></div>
+              <div><dt>大小</dt><dd>{activeDrawing ? formatBytes(activeDrawing.size) : '—'}</dd></div>
+              <div><dt>批注</dt><dd>{drawingItems.length}</dd></div>
+              <div><dt>权限</dt><dd>{role === 'edit' ? '可编辑' : role === 'comment' ? '可批注' : '只读'}</dd></div>
+            </dl>
+          </div>
+          <div className="l-foot">
+            <i className={`dot${saveState === 'error' ? ' is-error' : ''}`} aria-hidden="true" />
+            <span>{role === 'view' ? '只读分享' : saveState === 'saving' ? '正在保存…' : saveState === 'error' ? '保存失败' : '已自动保存'}</span>
+          </div>
+        </aside>
+
+        <main
         ref={stageRef}
         className="stage"
         data-testid="stage"
@@ -1096,6 +1214,7 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
         }}
         onDrop={onStageDrop}
       >
+        <div className="stage-main">
         <div ref={hostRef} className="cad-host" aria-label="CAD 图纸画布" data-testid="cad-canvas" />
 
         {view ? (
@@ -1255,6 +1374,7 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
             <small>落点就是鼠标所在的位置；之后随时可以拖动</small>
           </div>
         ) : null}
+        </div>
 
         <aside
           id="board-panel"
@@ -1269,7 +1389,7 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
                   <ArrowLeft size={18} />
                 </button>
                 <div className="panel-title">
-                  <span className="eyebrow">ANNOTATION {activeIndex + 1}</span>
+                  <span className="eyebrow">审阅意见 · {String(activeIndex + 1).padStart(2, '0')}</span>
                   <h2>{ITEM_TYPE_LABEL[activeItem.type]} · 第 {activeIndex + 1} 条</h2>
                 </div>
                 <button type="button" className="icon-btn" aria-label="收起批注面板" onClick={() => setPanelOpen(false)}>
@@ -1430,8 +1550,8 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
             <>
               <div className="panel-head">
                 <div className="panel-title">
-                  <span className="eyebrow">WHITEBOARD</span>
-                  <h2>批注清单 <span className="panel-count">{drawingItems.length}</span></h2>
+                  <span className="eyebrow">批注</span>
+                  <h2>审阅意见 <span className="panel-count">{drawingItems.length}</span></h2>
                 </div>
                 <button type="button" className="icon-btn" aria-label="收起批注面板" onClick={() => setPanelOpen(false)}>
                   <X size={18} />
@@ -1558,6 +1678,7 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
           </button>
         ) : null}
       </main>
+      </div>
 
       <input
         ref={mediaInputRef}

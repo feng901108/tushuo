@@ -311,7 +311,7 @@ export default function BoardOverlay({
                 style={{
                   borderColor: palette.accent,
                   color: palette.text,
-                  background: '#fffdf8'
+                  background: '#ffffff'
                 }}
                 onPointerDown={(event) => beginDrag(event, item)}
                 title={readOnly ? '查看标记' : '点一下查看，按住拖动'}

@@ -1,12 +1,33 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#f3efe6" />
+    <meta name="theme-color" content="#0a0e13" />
     <meta name="description" content="图说 — 把 CAD 图纸讲明白。上传 DWG/DXF，贴图片、视频和便签，框选打印白底彩线，链接只读分享给设计方。" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <title>图说 · 设计沟通白板</title>
+    <script>
+      // Apply the stored theme before first paint so the app never flashes the
+      // wrong palette. First visit is dark; the choice is manual, never system.
+      (function () {
+        try {
+          var stored = window.localStorage.getItem('tushuo.theme')
+          var theme = stored === 'light' ? 'light' : 'dark'
+          var root = document.documentElement
+          root.setAttribute('data-theme', theme)
+          root.style.colorScheme = theme
+          var meta = document.querySelector('meta[name="theme-color"]')
+          if (meta) meta.setAttribute('content', theme === 'dark' ? '#0a0e13' : '#f2f4f7')
+        } catch (error) {
+          document.documentElement.setAttribute('data-theme', 'dark')
+        }
+      })()
+    </script>
+    <style>
+      html { background: #0a0e13; color-scheme: dark; }
+      html[data-theme="light"] { background: #f2f4f7; color-scheme: light; }
+    </style>
   </head>
   <body>
     <div id="root"></div>

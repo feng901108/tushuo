@@ -30,6 +30,7 @@ import type { AdminOverview, AdminProjectSummary } from '../api'
 import type { AuthAccount } from '../types'
 import { useAuth } from '../auth'
 import { Wordmark } from './Logo'
+import ThemeToggle from './ThemeToggle'
 
 function shortDate(iso?: string | null): string {
   if (!iso) return '从未登录'
@@ -373,7 +374,10 @@ export default function AdminPage() {
       <div className="admin-shell">
         <header className="admin-header">
           <a className="home-brand" href={withBase('/')} aria-label="图说首页"><Wordmark /></a>
-          <a className="btn subtle" href={withBase('/')}><ArrowLeft size={16} /> 返回项目</a>
+          <div className="admin-header-right">
+            <ThemeToggle />
+            <a className="btn subtle" href={withBase('/')}><ArrowLeft size={16} /> 返回项目</a>
+          </div>
         </header>
         <main className="admin-denied">
           <span className="admin-denied-icon"><ShieldCheck size={30} /></span>
@@ -395,6 +399,7 @@ export default function AdminPage() {
       <header className="admin-header">
         <a className="home-brand" href={withBase('/')} aria-label="图说首页"><Wordmark /></a>
         <div className="admin-header-right">
+          <ThemeToggle />
           <a className="btn secondary" href={withBase('/')}><ArrowLeft size={16} /> 返回项目</a>
           <span className="home-account" title="当前管理员"><span className="home-account-dot" aria-hidden="true" />{account?.displayName}</span>
         </div>

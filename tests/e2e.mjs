@@ -340,7 +340,7 @@ try {
   await page.waitForSelector('[data-testid="print-selection-layer"]')
   await page.waitForTimeout(400)
   await page.screenshot({ path: path.join(ARTIFACTS, '05-print-selecting.png') })
-  await page.mouse.move(150, 300)
+  await page.mouse.move(250, 300)
   await page.mouse.down()
   await page.mouse.move(1120, 880, { steps: 14 })
   await page.mouse.up()
@@ -485,9 +485,17 @@ try {
   assert.equal(await mobilePage.locator('.mobile-hint').isVisible(), true)
   await mobilePage.screenshot({ path: path.join(ARTIFACTS, '10-share-mobile.png') })
   await mobilePage.locator('[data-testid="panel-toggle"]').click()
-  await mobilePage.waitForTimeout(450)
+  // Wait for the slide-in transition to settle instead of guessing a delay (it
+  // can lag on busy machines while the CAD canvas is still drawing).
+  await mobilePage.waitForFunction(() => {
+    const panel = document.querySelector('.side-panel')
+    if (!panel || !panel.classList.contains('is-open')) return false
+    const rect = panel.getBoundingClientRect()
+    return rect.width > 200 && rect.left >= 0 && rect.right <= window.innerWidth
+  }, null, { timeout: 5000 })
+  await mobilePage.waitForTimeout(120)
   const panelBox = await mobilePage.locator('.side-panel').boundingBox()
-  assert.ok(panelBox && panelBox.x >= 0 && panelBox.x + panelBox.width <= 390)
+  assert.ok(panelBox && panelBox.x >= 0 && panelBox.x + panelBox.width <= 390, `mobile panel should sit inside 390px viewport, got ${JSON.stringify(panelBox)}`)
   await mobilePage.screenshot({ path: path.join(ARTIFACTS, '11-share-mobile-panel.png') })
   await mobilePage.locator('.list-main').first().click()
   await mobilePage.waitForSelector('[data-testid="detail-title-input"]')
