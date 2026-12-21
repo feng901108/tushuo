@@ -2,9 +2,9 @@
 
 > 给不会 CAD 的人用的图纸沟通网页：上传 DWG / DXF → 像看地图一样缩放 → 在图纸上贴图片、视频和便签，告诉设计方“这块我们要什么” → 框一块区域，打印白底彩线的确认图 → 发项目链接给团队或客户在线看明白。
 
-![图说工作台](./demo/screenshot-workspace.png)
+![图说工作台（石墨工作台 · 深色）](./design-demos/shots/impl-workspace-dark-panel.png)
 
-[工作台大图](./demo/screenshot-workspace.png) · [批注清单](./demo/screenshot-panel.png) · [编辑批注](./demo/screenshot-detail.png)
+[深色工作台](./design-demos/shots/impl-workspace-dark-panel.png) · [浅色工作台](./design-demos/shots/impl-workspace-light-panel.png) · [项目索引](./design-demos/shots/impl-home-light.png) · [登录](./design-demos/shots/impl-login-dark.png)
 
 ## 现在就能打开（飞书 / 客户账号登录 · 源码 AGPL-3.0 公开）
 
@@ -15,6 +15,7 @@
 - **源代码**：公开在 [https://github.com/feng901108/tushuo](https://github.com/feng901108/tushuo)（AGPL-3.0-only）；登录页 / 帮助里也有「查看源代码」。
 - **账号功能截图**：[登录页](./demo/screenshot-accounts-login.png) · [管理后台](./demo/screenshot-accounts-admin.png) · [客户首页](./demo/screenshot-accounts-client-home.png) · [客户批注](./demo/screenshot-accounts-client-board.png) · [团队成员](./demo/screenshot-accounts-team.png)
 - **多图纸 / 短信 / 分享截图**：[手机验证码登录](./demo/screenshot-multi-login.png) · [项目图纸文件夹](./demo/screenshot-multi-drawings.png) · [分享链接管理](./demo/screenshot-multi-share.png) · [公开只读页](./demo/screenshot-multi-public-share.png)
+- **界面主题**：当前界面为「石墨工作台 / Graphite Ops」，右上角与登录页可手动切换深色 / 浅色，选择保存在本机浏览器；首次默认深色。实现记录见 [`design-demos/implementation-notes.md`](./design-demos/implementation-notes.md)。
 - 手机 / 平板直接点上面链接即可；首页上传框下面也有「没带图纸？先看一个成品示例」。
 - DNS：`tushuo.spotlightculture.com` → A `101.43.223.181`（2026-12-19 通过腾讯云 DNSPod API 添加）；HTTPS 证书由 Caddy 自动向 Let's Encrypt 申请，自动续期。
 - 服务器：腾讯云 101.43.223.181；容器 `tushuo-app`；部署与重新发布见 [`docs/公网访问.md`](./docs/公网访问.md)。
@@ -133,6 +134,7 @@ pnpm test:e2e     # 核心流程 + 账号体系（独立临时 DATA_DIR + 真实
 - `pnpm test:api`：**24 tests / 24 pass / 0 fail**（2026-12-20，`tests/api.test.mjs` + `tests/accounts.test.mjs`）。覆盖原有令牌 / 上传 / Range / 并发 / 持久化，以及多图纸增删 / 按图纸保存 / 旧单图纸迁移、公开分享（无密码 / 有密码 / 过期 / 删除 / 公开素材）、手机验证码发送与登录、客户权限、飞书 OAuth、`feishu.json` 配置回归。
 - `pnpm test:accounts-e2e`：真实浏览器走通登录页 → 管理员应急登录 → 后台新建客户并分配项目 → 客户用手机号验证码登录看项目 / 加便签 / 切换两张图纸 / 不能进后台 → 飞书 mock OAuth 首次登录成为普通成员 → 管理员设团队成员为管理员 → 管理员添加并删除图纸 → 创建公开只读链接（无密码 / 有密码）→ 外部浏览器验证只读页 → 删除分享链接 → 删除项目并清理客户授权。截图在 `tests/artifacts/auth-*.png`。
 - `pnpm test:e2e`：**通过**（核心 E2E 走未配置登录的开发模式，仍能回归旧的编辑 / 只读令牌流程）。真实浏览器从首页上传 `demo/tea-bar-sample.dxf`，走通滚轮缩放、左键平移、自动保存视图、添加便签 / 图片 / 视频 / 标记、改大小 / 颜色、拖动锚点并验证屏幕位移、刷新恢复、框选打印、批注开关、下载 PDF / PNG、打印 iframe、改项目名、创建公开只读链接、只读桌面页（禁止拖动、可取消打印）、390×844 手机只读页（无横向溢出、编号标记、打开详情）。
+- **石墨工作台双主题回归（2026-12-21）**：`pnpm test:e2e` 现为 core → accounts → theme → dock 四组，全部 PASS；主题覆盖首次默认深色、手动切换 / 刷新持久、登录 / 首页 / 工作区 / 后台 / 公开分享入口、390 宽无横向溢出；dock 覆盖 ≥1200px 三栏推挤、批注锚点 / 拖动 / 框选打印坐标、缩放适应与窄屏抽屉回退。
 - E2E 的本次打印选区：**2400×1435**，含 4 条批注时白像素占比 **80.7%**，关闭批注后 **98.1%**，彩色线条 4 千+ 像素 —— 证明“白底 + 彩线”并验证批注确被合成 / 关闭。
 - 另做过的 DWG 真实冒烟：用上游公开演示 `canteen.dwg`（2.5 MB，AutoCAD 2007/2008/2009 格式）在本应用走通上传 → 白色画布 → 彩色图层 → 添加批注；上游调研另实测了 4 个 DWG（81KB–2.6MB）均可在浏览器打开。**该样例未随项目分发**。
 - 截图证据在 `tests/artifacts/`（由 E2E 自动生成）；示例项目的最终截图在 `demo/`。
