@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { ArrowRight, LoaderCircle, ShieldCheck } from 'lucide-react'
 import ThemeToggle from './components/ThemeToggle'
+import { BrandMark } from './components/Logo'
 import {
   errorToMessage,
   feishuLoginUrl,
@@ -153,6 +154,39 @@ export default function AccessGate({ children }: { children: ReactNode }) {
     )
   }
 
+  // Status still in flight (or the status request failed): render a neutral boot
+  // screen with no sign-in form / copy, so a signed-in refresh never flashes the
+  // login page. ThemeToggle stays; the retry button re-runs getAuthStatus().
+  if (state === 'loading' || state === 'error') {
+    const loading = state === 'loading'
+    return (
+      <div
+        className="gate-screen auth-boot"
+        data-testid="auth-boot"
+        data-state={state}
+        role={loading ? 'status' : 'alert'}
+        aria-live={loading ? 'polite' : undefined}
+      >
+        <ThemeToggle className="theme-corner" />
+        <BrandMark size={48} />
+        <span className="eyebrow">TUSHUO · 设计沟通白板</span>
+        {loading ? (
+          <>
+            <h1>正在打开工作台</h1>
+            <p className="auth-boot-line"><LoaderCircle size={16} className="spin" aria-hidden="true" /> 正在确认访问权限，请稍候</p>
+            <span className="auth-boot-track" aria-hidden="true" />
+          </>
+        ) : (
+          <>
+            <h1>暂时无法连接服务</h1>
+            <p>{checkError}</p>
+            <button type="button" className="btn primary" data-testid="auth-boot-retry" onClick={() => setCheckRound((n) => n + 1)}>重试</button>
+          </>
+        )}
+      </div>
+    )
+  }
+
   const adminMode = mode === 'admin'
 
   return (
@@ -180,17 +214,6 @@ export default function AccessGate({ children }: { children: ReactNode }) {
 
       <main className="login-panel">
         <div className="login-panel-inner">
-          {state === 'loading' ? (
-            <div className="login-state" role="status">
-              <LoaderCircle size={18} className="spin" /> 正在检查登录状态…
-            </div>
-          ) : state === 'error' ? (
-            <div className="login-state login-state-error" role="alert">
-              <strong>暂时无法连接服务</strong>
-              <span>{checkError}</span>
-              <button type="button" className="login-submit" onClick={() => setCheckRound((n) => n + 1)}>重试</button>
-            </div>
-          ) : (
             <>
               <div className="login-eyebrow">{adminMode ? 'ADMIN ACCESS' : 'TUSHUO · SIGN IN'}</div>
               <h2 className="login-panel-title">{adminMode ? '管理员应急登录' : '欢迎回来'}</h2>
@@ -297,7 +320,6 @@ export default function AccessGate({ children }: { children: ReactNode }) {
                 ) : null}
               </div>
             </>
-          )}
         </div>
       </main>
     </div>

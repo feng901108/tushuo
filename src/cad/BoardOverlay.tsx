@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
-import { GripVertical } from 'lucide-react'
+import { ChevronUp, GripVertical } from 'lucide-react'
 import type { AcTrView2d } from '@mlightcad/cad-simple-viewer'
 import { DEFAULT_WIDTH, ITEM_TYPE_LABEL, PALETTES } from '../types'
 import type { BoardItem } from '../types'
@@ -13,8 +13,11 @@ interface BoardOverlayProps {
   readOnly: boolean
   blocked: boolean
   assetUrlFor: (assetId: string) => string
+  /** Locally folded annotation ids: only their numbered anchor stays on canvas. */
+  collapsedIds: ReadonlySet<string>
   onSelect: (id: string | null) => void
   onMove: (id: string, x: number, y: number) => void
+  onToggleCollapse: (id: string, collapsed: boolean) => void
 }
 
 interface DragState {
@@ -52,8 +55,10 @@ export default function BoardOverlay({
   readOnly,
   blocked,
   assetUrlFor,
+  collapsedIds,
   onSelect,
-  onMove
+  onMove,
+  onToggleCollapse
 }: BoardOverlayProps) {
   const overlayRef = useRef<HTMLDivElement | null>(null)
   const itemRefs = useRef(new Map<string, HTMLDivElement>())
@@ -215,6 +220,7 @@ export default function BoardOverlay({
           if (item.type !== 'region') return null
           const palette = PALETTES[item.color ?? 'clay']
           const isSelected = item.id === selectedId
+          const isCollapsed = collapsedIds.has(item.id)
           return (
             <polygon
               key={item.id}
@@ -222,7 +228,7 @@ export default function BoardOverlay({
                 if (node) regionRefs.current.set(item.id, node)
                 else regionRefs.current.delete(item.id)
               }}
-              className={`region-shape${isSelected ? ' is-selected' : ''}`}
+              className={`region-shape${isSelected ? ' is-selected' : ''}${isCollapsed ? ' is-collapsed' : ''}`}
               data-testid={`region-shape-${item.id}`}
               style={{ fill: palette.accent, fillOpacity: item.opacity ?? 0.32, stroke: palette.accent }}
               onPointerDown={(event) => {
@@ -241,8 +247,10 @@ export default function BoardOverlay({
         const width = item.width ?? DEFAULT_WIDTH[item.type]
         const assetUrl = item.assetId ? assetUrlFor(item.assetId) : ''
         const isPin = item.type === 'pin'
+        const isCollapsed = collapsedIds.has(item.id)
         const titleText = item.title?.trim()
         const bodyText = item.body?.trim()
+        const badgeLabel = `${ITEM_TYPE_LABEL[item.type]} ${index + 1}${titleText ? `：${titleText}` : ''}${isCollapsed ? '（已收起，点击展开）' : ''}`
 
         if (item.type === 'region') {
           return (
@@ -252,9 +260,10 @@ export default function BoardOverlay({
                 if (node) itemRefs.current.set(item.id, node)
                 else itemRefs.current.delete(item.id)
               }}
-              className={`board-item board-item-region${isSelected ? ' is-selected' : ''}`}
+              className={`board-item board-item-region${isSelected ? ' is-selected' : ''}${isCollapsed ? ' is-collapsed' : ''}`}
               data-testid={`board-item-${item.id}`}
               data-item-type="region"
+              data-collapsed={isCollapsed ? 'true' : 'false'}
               style={{ ['--accent' as string]: palette.accent }}
               onClick={(event) => {
                 event.stopPropagation()
@@ -267,9 +276,38 @@ export default function BoardOverlay({
                 onSelect(item.id)
               }}
             >
-              <span className="anchor-badge" style={{ background: palette.accent }} title={`${ITEM_TYPE_LABEL.region} ${index + 1}`}>
+              <span
+                className="anchor-badge"
+                style={{ background: palette.accent }}
+                title={badgeLabel}
+                role="button"
+                tabIndex={0}
+                aria-expanded={!isCollapsed}
+                aria-label={badgeLabel}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Enter' && event.key !== ' ') return
+                  event.preventDefault()
+                  event.stopPropagation()
+                  onSelect(item.id)
+                }}
+              >
                 {index + 1}
               </span>
+              {!isCollapsed ? (
+                <button
+                  type="button"
+                  className="item-fold-btn region-fold-btn"
+                  aria-label={`收起第 ${index + 1} 条圈画`}
+                  title="收起这条批注"
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    onToggleCollapse(item.id, true)
+                  }}
+                >
+                  <ChevronUp size={13} aria-hidden="true" />
+                </button>
+              ) : null}
             </div>
           )
         }
@@ -281,9 +319,10 @@ export default function BoardOverlay({
               if (node) itemRefs.current.set(item.id, node)
               else itemRefs.current.delete(item.id)
             }}
-            className={`board-item board-item-${item.type}${isSelected ? ' is-selected' : ''}`}
+            className={`board-item board-item-${item.type}${isSelected ? ' is-selected' : ''}${isCollapsed ? ' is-collapsed' : ''}`}
             data-testid={`board-item-${item.id}`}
             data-item-type={item.type}
+            data-collapsed={isCollapsed ? 'true' : 'false'}
             style={{ ['--accent' as string]: palette.accent }}
             onClick={(event) => {
               event.stopPropagation()
@@ -299,26 +338,51 @@ export default function BoardOverlay({
             <span
               className="anchor-badge"
               style={{ background: palette.accent }}
-              title={`${ITEM_TYPE_LABEL[item.type]} ${index + 1}`}
+              title={badgeLabel}
+              role="button"
+              tabIndex={0}
+              aria-expanded={!isCollapsed}
+              aria-label={badgeLabel}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter' && event.key !== ' ') return
+                event.preventDefault()
+                event.stopPropagation()
+                onSelect(item.id)
+              }}
             >
               {index + 1}
             </span>
 
             {isPin ? (
-              <button
-                type="button"
-                className="pin-label"
-                style={{
-                  borderColor: palette.accent,
-                  color: palette.text,
-                  background: '#ffffff'
-                }}
-                onPointerDown={(event) => beginDrag(event, item)}
-                title={readOnly ? '查看标记' : '点一下查看，按住拖动'}
-              >
-                <span>{titleText || bodyText || '重点标记'}</span>
-                {readOnly ? null : <GripVertical size={12} aria-hidden />}
-              </button>
+              <span className="pin-label-wrap">
+                <button
+                  type="button"
+                  className="pin-label"
+                  style={{
+                    borderColor: palette.accent,
+                    color: palette.text,
+                    background: '#ffffff'
+                  }}
+                  onPointerDown={(event) => beginDrag(event, item)}
+                  title={readOnly ? '查看标记' : '点一下查看，按住拖动'}
+                >
+                  <span>{titleText || bodyText || '重点标记'}</span>
+                  {readOnly ? null : <GripVertical size={12} aria-hidden />}
+                </button>
+                <button
+                  type="button"
+                  className="item-fold-btn pin-fold-btn"
+                  aria-label={`收起第 ${index + 1} 条标记`}
+                  title="收起这条批注"
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    onToggleCollapse(item.id, true)
+                  }}
+                >
+                  <ChevronUp size={13} aria-hidden="true" />
+                </button>
+              </span>
             ) : (
               <article
                 className={`item-card item-card-${item.type}${isSelected ? ' is-selected' : ''}`}
@@ -335,14 +399,27 @@ export default function BoardOverlay({
               >
                 <div
                   className="item-drag-zone"
-                  onPointerDown={(event) => beginDrag(event, item)}
+                  onPointerDown={(event) => {
+                    if ((event.target as HTMLElement).closest('button')) return
+                    beginDrag(event, item)
+                  }}
                   title={readOnly ? '查看这条批注' : '按住拖动，放到更准确的位置'}
                 >
                   <GripVertical size={13} aria-hidden />
                   <span className="item-type">{ITEM_TYPE_LABEL[item.type]}</span>
-                  <span className="item-drag-dots" aria-hidden>
-                    ···
-                  </span>
+                  <button
+                    type="button"
+                    className="item-fold-btn card-fold-btn"
+                    aria-label={`收起第 ${index + 1} 条${ITEM_TYPE_LABEL[item.type]}`}
+                    title="收起这条批注"
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      onToggleCollapse(item.id, true)
+                    }}
+                  >
+                    <ChevronUp size={13} aria-hidden="true" />
+                  </button>
                 </div>
 
                 {item.type === 'image' && (

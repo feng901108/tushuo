@@ -1077,6 +1077,107 @@ html[data-theme] .item-card-note .item-empty { color: inherit; opacity: 0.88; }
 html[data-theme] .pin-label { border-radius: 7px; font-size: 12.5px; font-weight: 500; box-shadow: var(--g-shadow-sm); }
 
 /* --------------------------------------------------------------------------
+   Canvas card fold state: folded items keep only their numbered anchor.
+   (Local view preference — print output is composed from data and unaffected.)
+   -------------------------------------------------------------------------- */
+html[data-theme] .board-item.is-collapsed > .item-card,
+html[data-theme] .board-item.is-collapsed > .pin-label-wrap { display: none !important; }
+html[data-theme] .region-shape.is-collapsed { display: none; }
+
+html[data-theme] .pin-label-wrap {
+  position: absolute;
+  left: 18px;
+  top: -16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 310px;
+  transform: scale(var(--card-scale, 1));
+  transform-origin: 0 0;
+  visibility: var(--card-visibility, visible);
+  pointer-events: auto;
+  white-space: nowrap;
+}
+html[data-theme] .pin-label-wrap .pin-label { position: static; left: auto; top: auto; max-width: 270px; transform: none; visibility: visible; }
+html[data-theme] .pin-label-wrap .item-fold-btn { background: var(--g-surface-2); border-color: var(--g-line-2); box-shadow: var(--g-shadow-sm); }
+
+html[data-theme] .item-fold-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--g-text-3);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+html[data-theme] .item-fold-btn:hover { background: var(--g-hover-3); color: var(--g-text); }
+html[data-theme] .item-drag-zone .item-fold-btn { margin-left: auto; height: 22px; }
+html[data-theme] .item-card-note .item-drag-zone { opacity: 0.85; }
+html[data-theme] .item-card-note .item-drag-zone .item-fold-btn { color: inherit; opacity: 0.8; }
+html[data-theme] .item-card-note .item-fold-btn:hover { background: rgba(0, 0, 0, 0.08); color: inherit; opacity: 1; }
+html[data-theme] .region-fold-btn {
+  position: absolute;
+  left: 17px;
+  top: -13px;
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--g-line-2);
+  border-radius: 7px;
+  background: var(--g-surface-2);
+  box-shadow: var(--g-shadow-sm);
+  pointer-events: auto;
+}
+
+html[data-theme] .fold-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  z-index: 31;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: calc(100% - 24px);
+  padding: 3px;
+  border: 1px solid var(--g-line-2);
+  border-radius: 9px;
+  background: var(--g-surface-2);
+  box-shadow: var(--g-shadow-sm);
+  white-space: nowrap;
+}
+html[data-theme] .fold-count { padding: 0 8px; font-family: var(--font-mono); font-size: 11px; color: var(--g-text-3); font-variant-numeric: tabular-nums; }
+html[data-theme] .fold-sep { width: 1px; height: 16px; margin: 0 3px; background: var(--g-line-2); flex: none; }
+html[data-theme] .fold-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--g-text-2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+html[data-theme] .fold-btn:hover:not(:disabled) { background: var(--g-hover-3); color: var(--g-text); }
+html[data-theme] .fold-btn:disabled { opacity: 0.42; cursor: default; }
+/* keep the pan hint above the fold bar (it used to sit bottom-centre) */
+html[data-theme] .gesture-hint { bottom: 62px; }
+html[data-theme] .workspace.is-selecting .fold-bar,
+html[data-theme] .workspace.is-placing .fold-bar,
+html[data-theme] .workspace.is-drawing-region .fold-bar { display: none; }
+
+/* --------------------------------------------------------------------------
    Loading / empty / error states on the stage
    -------------------------------------------------------------------------- */
 html[data-theme] .canvas-loading,
@@ -1205,6 +1306,18 @@ html[data-theme] .gate-screen {
 html[data-theme] .gate-screen h1 { font-family: var(--font-sans); font-size: clamp(24px, 3.6vw, 32px); font-weight: 600; letter-spacing: -0.01em; color: var(--g-text); }
 html[data-theme] .gate-screen p { color: var(--g-text-2); font-size: 13px; line-height: 1.7; }
 html[data-theme] .gate-icon { width: 48px; height: 48px; border-radius: 12px; background: var(--g-surface-3); color: var(--g-danger); }
+
+/* Neutral auth boot screen: shown while /api/auth/status is in flight (and when
+   it fails). It intentionally has no login form / login wording — a signed-in
+   refresh must never flash the sign-in page before the session is confirmed. */
+html[data-theme] .auth-boot { gap: 8px; }
+html[data-theme] .auth-boot h1 { margin-top: 4px; }
+html[data-theme] .auth-boot .eyebrow { letter-spacing: 0.1em; }
+html[data-theme] .auth-boot-line { display: inline-flex; align-items: center; gap: 7px; }
+html[data-theme] .auth-boot-track { position: relative; display: block; width: 156px; height: 3px; margin-top: 8px; overflow: hidden; border-radius: 999px; background: var(--g-surface-3); }
+html[data-theme] .auth-boot-track::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 42%; border-radius: inherit; background: var(--g-accent-solid); animation: authBootSlide 1.1s ease-in-out infinite; }
+@keyframes authBootSlide { from { transform: translateX(-110%); } to { transform: translateX(340%); } }
+html[data-theme] .auth-boot .btn { margin-top: 10px; height: 44px; min-height: 44px; }
 
 /* --------------------------------------------------------------------------
    Modals, share, help, print
@@ -1500,6 +1613,14 @@ html[data-theme] .share-art { border-color: var(--g-line); background: var(--g-b
   html[data-theme] .side-panel { top: 0; right: 0; bottom: 0; width: min(348px, calc(100vw - 10px)); max-height: none; border-radius: 0; }
   html[data-theme] .view-tools { left: 8px; top: 40%; padding: 4px; }
   html[data-theme] .view-tools button { width: 34px; height: 34px; }
+  html[data-theme] .fold-bar { bottom: 54px; padding: 2px; }
+  html[data-theme] .fold-btn { height: 32px; padding: 0 9px; font-size: 12px; }
+  html[data-theme] .fold-count,
+  html[data-theme] .fold-sep { display: none; }
+  /* phones have always shown only numbered anchors — keep the fold buttons
+     hidden with the cards they belong to, but leave the fold bar reachable */
+  html[data-theme] .board-item .pin-label-wrap { display: none !important; }
+  html[data-theme] .region-fold-btn { display: none !important; }
   html[data-theme] .fab-panel { right: 10px; bottom: 12px; }
   html[data-theme] .panel-head { padding: 12px 8px 9px 13px; }
   html[data-theme] .add-row { padding: 9px 9px 11px; gap: 5px; }

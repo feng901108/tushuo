@@ -4,6 +4,9 @@ import {
   AlertCircle,
   ArrowLeft,
   Check,
+  ChevronUp,
+  ChevronsDown,
+  ChevronsUp,
   CircleHelp,
   Crosshair,
   Eye,
@@ -66,6 +69,7 @@ import type { RegionShape } from '../cad/RegionDrawLayer'
 import type { PrintSelectionResult } from './PrintSelection'
 import { Wordmark } from './Logo'
 import ThemeToggle from './ThemeToggle'
+import { readFoldedIds, writeFoldedIds } from '../foldState'
 import { HelpModal, PrintModal, ShareModal } from './Modals'
 import type { PrintUiState } from './Modals'
 
@@ -140,6 +144,7 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
   const [saveError, setSaveError] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [panelOpen, setPanelOpen] = useState(false)
+  const [foldedIds, setFoldedIds] = useState<Set<string>>(() => new Set(readFoldedIds(initialProject.id)))
   const [placing, setPlacing] = useState<Placement | null>(null)
   const [regionTool, setRegionTool] = useState<{ color: ItemColor; shape: RegionShape } | null>(null)
   const [uploadingMedia, setUploadingMedia] = useState<UploadingMedia | null>(null)
@@ -537,6 +542,49 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
     }
   }, [view, role, queueSave])
 
+  /* ---------------------- Canvas card fold state ----------------------
+     Folded cards are local view state (project + item ids in localStorage).
+     Missing records mean "expanded" (legacy look); new items are never folded. */
+  useEffect(() => {
+    writeFoldedIds(project.id, foldedIds)
+  }, [project.id, foldedIds])
+
+  const revealItem = useCallback((id: string) => {
+    setFoldedIds((current) => {
+      if (!current.has(id)) return current
+      const next = new Set(current)
+      next.delete(id)
+      return next
+    })
+  }, [])
+
+  const setItemFolded = useCallback((id: string, folded: boolean) => {
+    setFoldedIds((current) => {
+      if (current.has(id) === folded) return current
+      const next = new Set(current)
+      if (folded) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }, [])
+
+  const collapseAllItems = () => {
+    setFoldedIds((current) => {
+      const next = new Set(current)
+      for (const item of drawingItemsRef.current) next.add(item.id)
+      return next
+    })
+  }
+
+  const expandAllItems = () => {
+    setFoldedIds((current) => {
+      if (!drawingItemsRef.current.some((item) => current.has(item.id))) return current
+      const next = new Set(current)
+      for (const item of drawingItemsRef.current) next.delete(item.id)
+      return next
+    })
+  }
+
   /* -------------------------- Editing helpers ------------------------- */
 
   const commitItems = useCallback(
@@ -569,13 +617,16 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
   const addItemAt = useCallback(
     (item: BoardItem, focusTitle = false) => {
       commitItems([...drawingItemsRef.current, item])
+      // Newly added annotations must always be visible, even right after
+      // "全部收起" (their id is new, but reveal defensively too).
+      revealItem(item.id)
       setSelectedId(item.id)
       setPanelOpen(true)
       if (focusTitle) {
         window.setTimeout(() => document.getElementById('detail-title-input')?.focus(), 80)
       }
     },
-    [commitItems]
+    [commitItems, revealItem]
   )
 
   const updateTitle = (value: string) => {
@@ -942,7 +993,12 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
 
   const selectItem = (id: string | null) => {
     setSelectedId(id)
-    if (id) setPanelOpen(true)
+    if (id) {
+      // Selecting from a canvas badge, the review list or locate expands that
+      // annotation only; other folded cards stay folded.
+      revealItem(id)
+      setPanelOpen(true)
+    }
   }
 
   const deleteItem = (id: string) => {
@@ -1026,6 +1082,9 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
   const activeIndex = activeItem ? drawingItems.findIndex((item) => item.id === activeItem.id) : -1
   const isBlocked = printMode || !!placing || !!uploadingMedia || !!drawingBusy || !!deletingDrawingId || !!regionTool
   const title = project.title || '未命名图纸项目'
+  const foldedCount = drawingItems.reduce((count, item) => count + (foldedIds.has(item.id) ? 1 : 0), 0)
+  const allFolded = drawingItems.length > 0 && foldedCount === drawingItems.length
+  const noneFolded = foldedCount === 0
 
   const saveIndicator =
     role === 'view' ? null : saveState === 'saving' ? (
@@ -1225,8 +1284,10 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
             readOnly={role === 'view'}
             blocked={isBlocked}
             assetUrlFor={assetUrlFor}
+            collapsedIds={foldedIds}
             onSelect={selectItem}
             onMove={(id, x, y) => patchItem(id, { x, y })}
+            onToggleCollapse={setItemFolded}
           />
         ) : null}
 
@@ -1254,6 +1315,33 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
             <span className="tool-sep" aria-hidden="true" />
             <button type="button" onClick={() => fitDrawing(view)} aria-label="适应全图" title="适应全图">
               <Maximize2 size={17} />
+            </button>
+          </div>
+        ) : null}
+
+        {view && drawingItems.length > 0 ? (
+          <div className="fold-bar" role="group" aria-label="画布批注卡片展开控制" data-testid="fold-bar">
+            <span className="fold-count" data-testid="fold-count">{foldedCount}/{drawingItems.length} 已收起</span>
+            <span className="fold-sep" aria-hidden="true" />
+            <button
+              type="button"
+              className="fold-btn"
+              data-testid="fold-expand-all"
+              onClick={expandAllItems}
+              disabled={noneFolded}
+              title="展开画布上的全部批注卡片"
+            >
+              <ChevronsUp size={14} aria-hidden="true" /> 全部展开
+            </button>
+            <button
+              type="button"
+              className="fold-btn"
+              data-testid="fold-collapse-all"
+              onClick={collapseAllItems}
+              disabled={allFolded}
+              title="收起全部批注卡片，只留下编号"
+            >
+              <ChevronsDown size={14} aria-hidden="true" /> 全部收起
             </button>
           </div>
         ) : null}
