@@ -194,11 +194,12 @@ try {
   page.on('console', (message) => { if (message.type() === 'error') consoleErrors.push(message.text()) })
   page.on('pageerror', (error) => consoleErrors.push(error.stack || String(error)))
 
-  // 1. 登录页：客户密码 + 飞书入口 + 管理员应急入口。
+  // 1. 登录页：客户手机号直登（无验证码）+ 飞书入口 + 管理员应急入口，版式参考 wenlv。
   await page.goto(`${base}/`, { waitUntil: 'domcontentloaded' })
-  await page.waitForSelector('[data-testid="feishu-login"]', { timeout: 20000 })
+  await page.waitForSelector('[data-testid="login-phone"]', { timeout: 20000 })
   assert.equal(await page.locator('[data-testid="feishu-login"]').isEnabled(), true)
-  assert.match(await page.locator('.access-gate-method').innerText(), /内部团队/)
+  assert.equal(await page.locator('[data-testid="login-sms-code"]').count(), 0, '登录页不再有验证码输入框')
+  assert.match(await page.locator('.login-showcase').innerText(), /设计沟通/)
   await page.screenshot({ path: path.join(ARTIFACTS, 'auth-01-login.png'), fullPage: true })
   console.log('[accounts-e2e] login screen ok')
 
@@ -240,12 +241,7 @@ try {
   await page.locator('[data-testid="home-logout"]').click()
   await page.waitForSelector('[data-testid="login-phone"]', { timeout: 20000 })
   await page.locator('[data-testid="login-phone"]').fill(clientPhone)
-  lastSmsCode = ''
-  await page.locator('[data-testid="send-sms-code"]').click()
-  for (let i = 0; i < 80 && !lastSmsCode; i += 1) await sleep(100)
-  assert.match(lastSmsCode, /^\d{6}$/)
-  await page.locator('[data-testid="login-sms-code"]').fill(lastSmsCode)
-  await page.locator('[data-testid="sms-login-submit"]').click()
+  await page.locator('[data-testid="phone-login-submit"]').click()
   await page.waitForSelector('[data-testid="project-card"]', { timeout: 20000 })
   assert.equal(await page.locator('[data-testid="home-upload-button"]').count(), 0, '客户首页不能上传新项目')
   assert.equal(await page.locator('[data-testid="admin-link"]').count(), 0, '客户首页不能看到后台入口')

@@ -1,15 +1,13 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
-import { ArrowRight, ExternalLink, LoaderCircle, LockKeyhole, ShieldCheck } from 'lucide-react'
-import { BrandMark } from './components/Logo'
+import { ArrowRight, LoaderCircle, ShieldCheck } from 'lucide-react'
 import ThemeToggle from './components/ThemeToggle'
 import {
   errorToMessage,
   feishuLoginUrl,
   getAuthStatus,
   loginWithPassword,
-  loginWithSms,
-  sendSmsCode,
+  loginWithPhone,
   sourceCodeUrl
 } from './api'
 import { AuthContext } from './auth'
@@ -46,8 +44,11 @@ function clearLoginErrorParam(): void {
 }
 
 /**
- * 账号入口：团队用飞书登录；合作方客户用管理员创建的账号登录；
- * 旧共享账号保留为「管理员应急入口」。源码公开，部署实例的数据仍受登录保护。
+ * 登录入口（版式参考 wenlv 登录页：左侧品牌展示 + 右侧表单面板）。
+ * - 内部团队：飞书登录。
+ * - 合作方客户：直接填手机号登录（2026-12-21 起暂时停用短信验证码；
+ *   短信签名被运营商清理、报备失效，重新报备需 7–15 个工作日）。
+ * - 管理员应急入口：保留旧账号密码入口，飞书不可用时使用。
  */
 export default function AccessGate({ children }: { children: ReactNode }) {
   const [state, setState] = useState<GateState>('loading')
@@ -55,18 +56,11 @@ export default function AccessGate({ children }: { children: ReactNode }) {
   const [checkRound, setCheckRound] = useState(0)
   const [authEnabled, setAuthEnabled] = useState(false)
   const [feishuEnabled, setFeishuEnabled] = useState(false)
-  const [smsEnabled, setSmsEnabled] = useState(false)
   const [account, setAccount] = useState<AuthAccount | null>(null)
   const [mode, setMode] = useState<LoginMode>('client')
-  const [clientMethod, setClientMethod] = useState<'sms' | 'password'>('password')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [phone, setPhone] = useState('')
-  const [smsCode, setSmsCode] = useState('')
-  const [smsSending, setSmsSending] = useState(false)
-  const [cooldownUntil, setCooldownUntil] = useState(0)
-  const [nowTick, setNowTick] = useState(() => Date.now())
-  const [smsNotice, setSmsNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [loginError, setLoginError] = useState(readLoginError)
   const sourceUrl = sourceCodeUrl()
@@ -79,8 +73,6 @@ export default function AccessGate({ children }: { children: ReactNode }) {
         if (!active) return
         setAuthEnabled(status.authEnabled)
         setFeishuEnabled(status.feishuEnabled)
-        setSmsEnabled(status.smsEnabled)
-        setClientMethod(status.smsEnabled ? 'sms' : 'password')
         setAccount(status.account)
         setState(status.authEnabled && !status.authenticated ? 'login' : 'ready')
       })
@@ -106,17 +98,28 @@ export default function AccessGate({ children }: { children: ReactNode }) {
     if (state === 'ready') clearLoginErrorParam()
   }, [state])
 
-  useEffect(() => {
-    if (cooldownUntil <= Date.now()) return
-    const timer = window.setInterval(() => setNowTick(Date.now()), 1000)
-    return () => window.clearInterval(timer)
-  }, [cooldownUntil])
-
   const startFeishuLogin = () => {
     if (busy || !feishuEnabled) return
     setBusy(true)
     setLoginError('')
     window.location.assign(feishuLoginUrl(nextPathForLogin()))
+  }
+
+  const submitPhone = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (busy) return
+    setBusy(true)
+    setLoginError('')
+    try {
+      const response = await loginWithPhone(phone.trim())
+      setPhone('')
+      setAccount(response.account ?? null)
+      setState('ready')
+    } catch (error) {
+      setLoginError(errorToMessage(error, '登录失败，请重试'))
+    } finally {
+      setBusy(false)
+    }
   }
 
   const submitPassword = async (event: FormEvent<HTMLFormElement>) => {
@@ -136,45 +139,9 @@ export default function AccessGate({ children }: { children: ReactNode }) {
     }
   }
 
-  const submitSms = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (busy) return
-    setBusy(true)
-    setLoginError('')
-    try {
-      const response = await loginWithSms(phone.trim(), smsCode.trim())
-      setSmsCode('')
-      setAccount(response.account ?? null)
-      setState('ready')
-    } catch (error) {
-      setLoginError(errorToMessage(error, '登录失败，请重试'))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const requestSmsCode = async () => {
-    if (smsSending || busy) return
-    setSmsSending(true)
-    setLoginError('')
-    setSmsNotice('')
-    try {
-      const response = await sendSmsCode(phone.trim())
-      const now = Date.now()
-      setNowTick(now)
-      setCooldownUntil(now + response.retryAfterSeconds * 1000)
-      setSmsNotice(`验证码已发送，${Math.round(response.expiresInSeconds / 60)} 分钟内有效。`)
-    } catch (error) {
-      setLoginError(errorToMessage(error, '验证码发送失败，请稍后重试'))
-    } finally {
-      setSmsSending(false)
-    }
-  }
-
   const switchMode = () => {
     setMode((current) => current === 'client' ? 'admin' : 'client')
     setLoginError('')
-    setSmsNotice('')
     setPassword('')
   }
 
@@ -187,217 +154,152 @@ export default function AccessGate({ children }: { children: ReactNode }) {
   }
 
   const adminMode = mode === 'admin'
-  const smsCooldown = Math.max(0, Math.ceil((cooldownUntil - nowTick) / 1000))
-  const showSmsForm = !adminMode && smsEnabled && clientMethod === 'sms'
 
   return (
-    <div className="access-gate" data-testid="access-gate">
-      <ThemeToggle className="theme-corner" />
-      <div className="access-gate-glow" aria-hidden="true" />
-      <section className="access-gate-card" aria-label="图说登录">
-        <div className="access-gate-brand">
-          <BrandMark size={44} />
-          <div>
-            <span className="eyebrow">TUSHUO · SIGN IN</span>
-            <h1>图说</h1>
-            <p>设计沟通白板</p>
+    <div className="login-screen" data-testid="access-gate">
+      <ThemeToggle className="login-theme" />
+
+      <aside className="login-showcase" aria-hidden="true">
+        <div className="login-showcase-brand">
+          <span className="login-brand-logo">图</span>
+          <span className="login-brand-name">图说 · TUSHUO</span>
+        </div>
+
+        <div className="login-hero">
+          <h1>设计沟通，<br />从一张图开始。</h1>
+          <p>上传图纸、圈出位置、贴上想法 —— 让不懂 CAD 的人，也能把「这里怎么改」说清楚。</p>
+          <div className="login-features">
+            <div className="login-feature"><strong>多图纸</strong><span>项目文件夹</span></div>
+            <div className="login-feature"><strong>就地批注</strong><span>便签 · 图片 · 圈画</span></div>
+            <div className="login-feature"><strong>只读分享</strong><span>密码 · 有效期</span></div>
           </div>
         </div>
 
-        {state === 'loading' ? (
-          <div className="access-gate-loading" role="status"><LoaderCircle size={18} className="spin" /> 正在检查登录状态…</div>
-        ) : state === 'error' ? (
-          <div className="access-gate-error" role="alert">
-            <strong>暂时无法连接服务</strong>
-            <span>{checkError}</span>
-            <button type="button" className="btn secondary" onClick={() => setCheckRound((n) => n + 1)}>重试</button>
-          </div>
-        ) : (
-          <>
-            {loginError ? <p className="access-gate-banner" data-testid="login-error" role="alert">{loginError}</p> : null}
+        <div className="login-showcase-footer">技术支持 · 聚光文化</div>
+      </aside>
 
-            <div className="access-gate-method">
-              <div className="access-gate-method-head">
-                <strong>内部团队</strong>
-                <span>用飞书账号登录</span>
-              </div>
-              <button
-                type="button"
-                className="btn primary access-feishu-button"
-                data-testid="feishu-login"
-                onClick={startFeishuLogin}
-                disabled={busy || !feishuEnabled}
-              >
-                <LockKeyhole size={16} />
-                {feishuEnabled ? '使用飞书登录' : '飞书登录尚未配置'}
-                {feishuEnabled ? <ArrowRight size={16} /> : null}
-              </button>
-              <p className="access-gate-method-note">登录后查看团队的全部项目；管理员可在后台维护客户账号。</p>
+      <main className="login-panel">
+        <div className="login-panel-inner">
+          {state === 'loading' ? (
+            <div className="login-state" role="status">
+              <LoaderCircle size={18} className="spin" /> 正在检查登录状态…
             </div>
+          ) : state === 'error' ? (
+            <div className="login-state login-state-error" role="alert">
+              <strong>暂时无法连接服务</strong>
+              <span>{checkError}</span>
+              <button type="button" className="login-submit" onClick={() => setCheckRound((n) => n + 1)}>重试</button>
+            </div>
+          ) : (
+            <>
+              <div className="login-eyebrow">{adminMode ? 'ADMIN ACCESS' : 'TUSHUO · SIGN IN'}</div>
+              <h2 className="login-panel-title">{adminMode ? '管理员应急登录' : '欢迎回来'}</h2>
+              <p className="login-panel-subtitle">
+                {adminMode ? '仅供管理员在飞书不可用时应急使用。' : '输入手机号即可登录'}
+              </p>
 
-            <div className="access-gate-divider"><span>{adminMode ? '或，管理员应急登录' : '或，使用客户账号'}</span></div>
+              {loginError ? <p className="login-alert" data-testid="login-error" role="alert">{loginError}</p> : null}
 
-            {adminMode ? (
-              <form className="access-gate-form" data-testid="login-form" onSubmit={submitPassword}>
-                <div className="access-gate-title"><ShieldCheck size={17} /> 管理员应急登录</div>
-                <p className="access-gate-lead">仅供管理员在飞书不可用时应急使用。</p>
-                <label className="field-label" htmlFor="login-username">管理员账号</label>
-                <input
-                  id="login-username"
-                  data-testid="login-username"
-                  className="text-input"
-                  name="username"
-                  autoComplete="username"
-                  value={username}
-                  onChange={(event) => setUsername(event.target.value)}
-                  disabled={busy}
-                  required
-                />
-                <label className="field-label" htmlFor="login-password">密码</label>
-                <input
-                  id="login-password"
-                  data-testid="login-password"
-                  className="text-input"
-                  name="password"
-                  type="password"
-                  autoComplete="current-password"
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                  disabled={busy}
-                  required
-                />
-                <button type="submit" className="btn primary access-gate-submit" data-testid="login-submit" disabled={busy}>
-                  {busy ? <LoaderCircle size={16} className="spin" /> : <ArrowRight size={16} />}
-                  {busy ? '正在登录…' : '进入管理后台'}
-                </button>
-              </form>
-            ) : (
-              <>
-                <div className="access-gate-title"><LockKeyhole size={17} /> 客户登录</div>
-                <p className="access-gate-lead">账号由项目管理员创建，登录后只看到分配给你的项目。</p>
-                {smsEnabled ? (
-                  <div className="access-gate-client-tabs" role="tablist" aria-label="客户登录方式">
-                    <button
-                      type="button" role="tab" aria-selected={clientMethod === 'sms'}
-                      className={clientMethod === 'sms' ? 'is-active' : ''}
-                      data-testid="client-login-tab-sms"
-                      onClick={() => { setClientMethod('sms'); setLoginError(''); setSmsNotice('') }}
-                    >手机验证码</button>
-                    <button
-                      type="button" role="tab" aria-selected={clientMethod === 'password'}
-                      className={clientMethod === 'password' ? 'is-active' : ''}
-                      data-testid="client-login-tab-password"
-                      onClick={() => { setClientMethod('password'); setLoginError(''); setSmsNotice('') }}
-                    >账号密码</button>
-                  </div>
-                ) : null}
-
-                {showSmsForm ? (
-                  <form className="access-gate-form" data-testid="login-form" onSubmit={submitSms}>
-                    <label className="field-label" htmlFor="login-phone">手机号</label>
-                    <input
-                      id="login-phone"
-                      data-testid="login-phone"
-                      className="text-input"
-                      name="phone"
-                      inputMode="tel"
-                      autoComplete="tel"
-                      placeholder="请输入 11 位手机号"
-                      value={phone}
-                      onChange={(event) => setPhone(event.target.value)}
-                      disabled={busy || smsSending}
-                      required
-                    />
-                    <label className="field-label" htmlFor="login-sms-code">验证码</label>
-                    <div className="access-gate-code-row">
-                      <input
-                        id="login-sms-code"
-                        data-testid="login-sms-code"
-                        className="text-input"
-                        name="code"
-                        inputMode="numeric"
-                        autoComplete="one-time-code"
-                        maxLength={6}
-                        placeholder="6 位短信验证码"
-                        value={smsCode}
-                        onChange={(event) => setSmsCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
-                        disabled={busy || smsSending}
-                        required
-                      />
-                      <button
-                        type="button"
-                        className="btn secondary access-code-button"
-                        data-testid="send-sms-code"
-                        onClick={() => void requestSmsCode()}
-                        disabled={smsSending || busy || smsCooldown > 0}
-                      >
-                        {smsSending ? '发送中…' : smsCooldown > 0 ? `${smsCooldown} 秒后重发` : '获取验证码'}
-                      </button>
-                    </div>
-                    {smsNotice ? <p className="access-gate-sms-note" role="status">{smsNotice}</p> : null}
-                    <button type="submit" className="btn primary access-gate-submit" data-testid="sms-login-submit" disabled={busy || smsSending}>
-                      {busy ? <LoaderCircle size={16} className="spin" /> : <ArrowRight size={16} />}
-                      {busy ? '正在登录…' : '验证码登录'}
-                    </button>
-                  </form>
-                ) : (
-                  <form className="access-gate-form" data-testid="login-form" onSubmit={submitPassword}>
-                    <label className="field-label" htmlFor="login-username">客户登录名</label>
+              {adminMode ? (
+                <form className="login-form" data-testid="login-form" onSubmit={submitPassword}>
+                  <label className="login-label" htmlFor="login-username">管理员账号</label>
+                  <div className="login-input-wrap">
                     <input
                       id="login-username"
                       data-testid="login-username"
-                      className="text-input"
                       name="username"
                       autoComplete="username"
+                      placeholder="管理员账号"
                       value={username}
                       onChange={(event) => setUsername(event.target.value)}
                       disabled={busy}
                       required
                     />
-                    <label className="field-label" htmlFor="login-password">密码</label>
+                  </div>
+                  <label className="login-label" htmlFor="login-password">密码</label>
+                  <div className="login-input-wrap">
                     <input
                       id="login-password"
                       data-testid="login-password"
-                      className="text-input"
                       name="password"
                       type="password"
                       autoComplete="current-password"
+                      placeholder="密码"
                       value={password}
                       onChange={(event) => setPassword(event.target.value)}
                       disabled={busy}
                       required
                     />
-                    <button type="submit" className="btn primary access-gate-submit" data-testid="login-submit" disabled={busy}>
+                  </div>
+                  <button type="submit" className="login-submit" data-testid="login-submit" disabled={busy}>
+                    {busy ? <LoaderCircle size={16} className="spin" /> : <ShieldCheck size={16} />}
+                    {busy ? '正在登录…' : '进入管理后台'}
+                  </button>
+                </form>
+              ) : (
+                <>
+                  <form className="login-form" data-testid="login-form" onSubmit={submitPhone}>
+                    <label className="login-label" htmlFor="login-phone">手机号</label>
+                    <div className="login-input-wrap">
+                      <input
+                        id="login-phone"
+                        data-testid="login-phone"
+                        name="phone"
+                        type="tel"
+                        inputMode="numeric"
+                        autoComplete="tel"
+                        maxLength={11}
+                        placeholder="请输入 11 位手机号"
+                        value={phone}
+                        onChange={(event) => setPhone(event.target.value.replace(/[^\d\s-]/g, '').slice(0, 13))}
+                        disabled={busy}
+                        required
+                      />
+                    </div>
+                    <button type="submit" className="login-submit" data-testid="phone-login-submit" disabled={busy}>
                       {busy ? <LoaderCircle size={16} className="spin" /> : <ArrowRight size={16} />}
-                      {busy ? '正在登录…' : '账号密码登录'}
+                      {busy ? '正在登录…' : '登录'}
                     </button>
                   </form>
-                )}
-              </>
-            )}
 
-            <button
-              type="button"
-              className="link-btn access-gate-admins"
-              data-testid="admin-entry-toggle"
-              onClick={switchMode}
-              disabled={busy}
-            >
-              {adminMode ? '← 返回客户登录' : '管理员应急入口'}
-            </button>
+                  <div className="login-divider"><span>或</span></div>
 
-            <div className="access-gate-foot">
-              <span>客户账号由项目管理员在图说后台创建</span>
-              {sourceUrl ? (
-                <a href={sourceUrl} target="_blank" rel="noreferrer" data-testid="source-link">
-                  查看源代码 <ExternalLink size={12} />
-                </a>
-              ) : null}
-            </div>
-          </>
-        )}
-      </section>
-      <div className="access-gate-bottom">TUSHUO · 设计沟通白板 · 请勿对外分享登录信息</div>
+                  <button
+                    type="button"
+                    className="login-feishu-btn"
+                    data-testid="feishu-login"
+                    onClick={startFeishuLogin}
+                    disabled={busy || !feishuEnabled}
+                  >
+                    <span className="login-feishu-icon" aria-hidden="true">飞</span>
+                    {feishuEnabled ? '内部团队 · 使用飞书登录' : '飞书登录尚未配置'}
+                  </button>
+                  <p className="login-hint">客户账号由项目管理员开通；登录后只看到分配给你的项目。</p>
+                </>
+              )}
+
+              <button
+                type="button"
+                className="login-admin-link"
+                data-testid="admin-entry-toggle"
+                onClick={switchMode}
+                disabled={busy}
+              >
+                {adminMode ? '← 返回客户登录' : '管理员应急入口'}
+              </button>
+
+              <div className="login-footnote">
+                <span>图说 · 设计沟通白板 · 请勿对外分享登录信息</span>
+                {sourceUrl ? (
+                  <a href={sourceUrl} target="_blank" rel="noreferrer" data-testid="source-link">
+                    查看源代码 <span aria-hidden="true">↗</span>
+                  </a>
+                ) : null}
+              </div>
+            </>
+          )}
+        </div>
+      </main>
     </div>
   )
 }

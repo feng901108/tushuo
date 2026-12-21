@@ -473,6 +473,37 @@ describe('账号、客户权限与飞书登录', { concurrency: false }, () => {
     }
   })
 
+  test('客户手机号直登：正确手机号即可登录，未知/非法/停用手机号被拒', async () => {
+    let result = await jsonFetch('/api/admin/clients', {
+      method: 'POST', cookie: adminCookie,
+      body: { username: 'phone-client', displayName: '手机号客户', phone: '13700137000', password: 'phone-client-pass-123', projectIds: [projectA.id] }
+    })
+    assert.equal(result.status, 201, result.text)
+    const phoneClientId = result.json.account.id
+    try {
+      result = await jsonFetch('/api/auth/phone/login', { method: 'POST', body: { phone: '13700137000' } })
+      assert.equal(result.status, 200, result.text)
+      assert.equal(result.json.account.kind, 'client')
+      const phoneCookie = sessionCookie(result.response)
+      assert.ok(phoneCookie)
+      result = await jsonFetch('/api/projects', { cookie: phoneCookie })
+      assert.equal(result.status, 200)
+      assert.deepEqual(result.json.projects.map((project) => project.id), [projectA.id])
+
+      result = await jsonFetch('/api/auth/phone/login', { method: 'POST', body: { phone: '13800000000' } })
+      assert.equal(result.status, 404)
+      result = await jsonFetch('/api/auth/phone/login', { method: 'POST', body: { phone: '123' } })
+      assert.equal(result.status, 400)
+
+      result = await jsonFetch(`/api/admin/clients/${phoneClientId}`, { method: 'PATCH', cookie: adminCookie, body: { status: 'disabled' } })
+      assert.equal(result.status, 200, result.text)
+      result = await jsonFetch('/api/auth/phone/login', { method: 'POST', body: { phone: '13700137000' } })
+      assert.equal(result.status, 403)
+    } finally {
+      await jsonFetch(`/api/admin/clients/${phoneClientId}`, { method: 'DELETE', cookie: adminCookie })
+    }
+  })
+
   test('公开只读分享：无密码 / 有密码 / 过期 / 删除与公开素材', async () => {
     const drawingForm = new FormData()
     drawingForm.append('file', new Blob([DXF_BYTES]), 'share-plan.dxf')

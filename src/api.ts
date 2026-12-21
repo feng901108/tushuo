@@ -402,6 +402,18 @@ export function loginWithPassword(username: string, password: string): Promise<{
   })
 }
 
+/**
+ * 客户手机号直登（2026-12-21 起暂时替代短信验证码登录）。
+ * 只校验手机号是否对应一个已启用的客户账号，不发短信、不校验验证码。
+ */
+export function loginWithPhone(phone: string): Promise<{ ok: boolean; authEnabled?: boolean; account?: AuthAccount | null }> {
+  return jsonRequest(`${API_BASE}/auth/phone/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ phone })
+  })
+}
+
 export function sendSmsCode(phone: string): Promise<{ ok: boolean; expiresInSeconds: number; retryAfterSeconds: number }> {
   return jsonRequest(`${API_BASE}/auth/sms/send`, {
     method: 'POST',

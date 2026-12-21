@@ -1165,6 +1165,28 @@ export function createApp(options = {}) {
     res.json({ ok: true, authEnabled: true, account: publicAuthAccount(account, accessConfig) })
   }))
 
+  // 手机号直登：2026-12-21 起临时替代短信验证码（运营商把长期未下发的签名报备清理了）。
+  // 只校验手机号是否对应已启用的客户账号；不做验证码，也没有短信费用。恢复短信后可移除。
+  app.post('/api/auth/phone/login', authJson, asyncHandler(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store')
+    if (!authEnabled) { res.json({ ok: true, authEnabled: false, authenticated: true }); return }
+    const phone = normalizePhone(isObject(req.body) ? req.body.phone : '')
+    if (!phone) throw new HttpError(400, '请输入正确的 11 位手机号')
+    const found = accountsStore.accounts.find((entry) => entry.kind === 'client' && entry.phone === phone)
+    if (!found) throw new HttpError(404, '这个手机号还没有开通客户账号，请联系项目负责人')
+    if (found.status !== 'active') throw new HttpError(403, '客户账号已停用，请联系项目负责人')
+    const account = await withAccountsLock(async () => {
+      const fresh = accountsStore.accounts.find((item) => item.id === found.id)
+      if (!fresh || fresh.status !== 'active') throw new HttpError(403, '客户账号已停用，请联系项目负责人')
+      fresh.lastLoginAt = new Date().toISOString()
+      fresh.updatedAt = fresh.lastLoginAt
+      saveAccounts()
+      return fresh
+    })
+    res.setHeader('Set-Cookie', accessCookie(req, sessionTokenFor(sessionSecret, account.id, sessionVersionOf(account), sessionDays), Math.round(sessionDays * 86400)))
+    res.json({ ok: true, authEnabled: true, account: publicAuthAccount(account, accessConfig) })
+  }))
+
   app.post('/api/auth/login', authJson, async (req, res, next) => {
     try {
       res.setHeader('Cache-Control', 'no-store')

@@ -122,7 +122,7 @@ try {
 
   // 1. Login page: first visit is dark even though the OS prefers light.
   await page.goto(`${base}/`, { waitUntil: 'domcontentloaded' })
-  await page.waitForSelector('[data-testid="login-username"]', { timeout: 20000 })
+  await page.waitForSelector('[data-testid="login-phone"]', { timeout: 20000 })
   await expectTheme(page, 'dark', 'login first visit')
   assert.equal(await storedTheme(page), null, 'first visit must not force-write a theme choice')
   const toggle = page.locator('[data-testid="theme-toggle"]').first()
@@ -139,12 +139,12 @@ try {
   assert.ok((await page.locator('[data-testid="theme-toggle"]').first().getAttribute('aria-label') || '').includes('深色'))
   await page.screenshot({ path: path.join(ARTIFACTS, 'theme-02-login-light.png') })
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await page.waitForSelector('[data-testid="login-username"]', { timeout: 20000 })
+  await page.waitForSelector('[data-testid="login-phone"]', { timeout: 20000 })
   await expectTheme(page, 'light', 'login after reload')
   await page.locator('[data-testid="theme-toggle"]').first().click()
   await expectTheme(page, 'dark', 'login switched back')
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await page.waitForSelector('[data-testid="login-username"]', { timeout: 20000 })
+  await page.waitForSelector('[data-testid="login-phone"]', { timeout: 20000 })
   await expectTheme(page, 'dark', 'login dark after reload')
 
   // 3. Login, home theme toggle works and switches both ways.
