@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>图说 · 界面视觉方向</title>
+<style>
+  * { box-sizing: border-box; }
+  :root { color-scheme: light; --ink:#12171c; --muted:#5f6b75; --line:#d8dde1; --paper:#f3f4f1; }
+  html, body { margin:0; background:var(--paper); color:var(--ink); }
+  body { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif; font-size: 14px; line-height: 1.55; }
+  a { color: inherit; }
+  .page { max-width: 1440px; margin: 0 auto; padding: 40px 48px 56px; }
+  .topline { display:flex; justify-content:space-between; align-items:center; padding-bottom:18px; border-bottom:1px solid var(--line); }
+  .brand { font-weight: 700; letter-spacing: .02em; }
+  .meta { font: 12px ui-monospace, Menlo, monospace; color: var(--muted); }
+  header { padding: 44px 0 30px; max-width: 900px; }
+  .kicker { margin:0 0 10px; color: var(--muted); font-size:12px; letter-spacing:.08em; }
+  h1 { margin:0; font-size: 44px; line-height:1.18; letter-spacing:-.02em; font-weight: 650; text-wrap: balance; }
+  .lede { margin: 16px 0 0; max-width: 700px; color: var(--muted); font-size: 16px; line-height:1.7; }
+  .directions { display:grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 22px; }
+  .direction { display:flex; flex-direction:column; min-width:0; }
+  .screen { display:block; border:1px solid var(--line); background:#fff; box-shadow: 0 16px 34px -26px rgba(0,0,0,.25); overflow:hidden; }
+  .screen img { display:block; width:100%; height:auto; aspect-ratio:1440/900; object-fit:cover; }
+  .direction:nth-child(1) .screen { background:#0a0e13; }
+  .body { padding: 18px 2px 0; }
+  .label { display:flex; align-items:baseline; gap:8px; margin:0 0 7px; font-size:12px; color:var(--muted); }
+  .label b { color:var(--ink); font-size:12px; font-weight:650; letter-spacing:.08em; }
+  h2 { margin:0; font-size:22px; letter-spacing:-.01em; line-height:1.3; }
+  .one { margin:8px 0 0; color:var(--muted); font-size:13px; line-height:1.65; }
+  .mech { margin:9px 0 0; font-size:13px; line-height:1.62; }
+  .links { display:flex; flex-wrap:wrap; gap:5px 16px; margin-top:14px; padding-top:12px; border-top:1px solid var(--line); font-size:12px; }
+  .links a { text-decoration:none; padding:2px 0; border-bottom:1px solid transparent; }
+  .links a:hover { border-bottom-color:var(--ink); }
+  .links a.primary { font-weight:650; }
+  .foot { display:flex; justify-content:space-between; gap:20px; margin-top:36px; padding-top:16px; border-top:1px solid var(--line); color:var(--muted); font-size:12px; line-height:1.7; }
+  .alts { margin: 26px 0 0; color: var(--muted); font-size: 13px; line-height:1.8; max-width: 1100px; }
+  .alts strong { color: var(--ink); font-weight: 650; }
+  @media (max-width: 1000px) { .page{padding:28px 24px 40px} .directions{grid-template-columns:1fr; gap:30px} h1{font-size:34px} .foot{flex-direction:column} }
+  @media (max-width: 520px) { .page{padding:22px 15px 34px} .topline{gap:12px} .meta{text-align:right} h1{font-size:28px} .lede{font-size:15px} }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="topline">
+    <span class="brand">图说</span>
+    <span class="meta">界面视觉方向 · 2026-12-21</span>
+  </div>
+  <header>
+    <p class="kicker">三个可交互方向稿</p>
+    <h1>让界面更像一个严肃的工作系统。</h1>
+    <p class="lede">同一套真实项目内容、同一组功能、三种不同的工作台骨架。都不再使用暖纸底、衬线展示字和装饰性 Hero。请打开任一方向对比“项目总览 / 白板工作区 / 登录”，选定后再改生产 UI。</p>
+  </header>
+
+  <main class="directions">
+    <article class="direction">
+      <a class="screen" href="dir-1.html#workspace"><img src="shots/dir-1-workspace.png" alt="石墨工作台工作区截图" width="1440" height="900"></a>
+      <div class="body">
+        <p class="label"><b>A</b> 深色专业工具</p>
+        <h2>石墨工作台</h2>
+        <p class="one">图纸是页面唯一的亮面。深石墨 chrome 与一条信号蓝，像专业软件一样安静。</p>
+        <p class="mech">窄图标轨、左图纸目录、右审阅 Inspector。列表与图纸编号同步高亮。</p>
+        <div class="links">
+          <a class="primary" href="dir-1.html#workspace">打开原型</a>
+          <a href="dir-1.html#projects">项目总览</a>
+          <a href="dir-1.html#login">登录</a>
+        </div>
+      </div>
+    </article>
+    <article class="direction">
+      <a class="screen" href="dir-2.html#workspace"><img src="shots/dir-2-workspace.png" alt="图签索引工作区截图" width="1440" height="900"></a>
+      <div class="body">
+        <p class="label"><b>B</b> 清浅工程文档</p>
+        <h2>图签索引</h2>
+        <p class="one">把建筑图纸的图签、图号、比例和版次当成 UI 层级；浅灰蓝工作面，单钴蓝。</p>
+        <p class="mech">登记表总览 + 图纸目录 / 图框 Sheet / 审阅记录三列。规矩、可核对、像一本卷宗。</p>
+        <div class="links">
+          <a class="primary" href="dir-2.html#workspace">打开原型</a>
+          <a href="dir-2.html#projects">项目总览</a>
+          <a href="dir-2.html#login">登录</a>
+        </div>
+      </div>
+    </article>
+    <article class="direction">
+      <a class="screen" href="dir-3.html#workspace"><img src="shots/dir-3-workspace.png" alt="校样边注工作区截图" width="1440" height="900"></a>
+      <div class="body">
+        <p class="label"><b>C</b> 有审阅红的轻量校样</p>
+        <h2>校样边注</h2>
+        <p class="one">左侧按序读批注，右侧在图上看位置；白纸与墨绿审阅板，红色只留给当前条目。</p>
+        <p class="mech">42 / 58 分栏，没有全高导航。选中条目展开成校样旁批，红色索引线把条目与 pin 连起来。</p>
+        <div class="links">
+          <a class="primary" href="dir-3.html#workspace">打开原型</a>
+          <a href="dir-3.html#projects">项目总览</a>
+          <a href="dir-3.html#login">登录</a>
+        </div>
+      </div>
+    </article>
+  </main>
+
+  <p class="alts"><strong>未做完整版的三个备选：</strong>工程审图台（Bluebeam 式文件树，偏传统） · 功能主义网格（1px 细线的紧凑索引，偏硬） · 白盒画廊（界面全部退到边缘，视觉最安静、效率不如工作台）。</p>
+  <div class="foot">
+    <span>三版均有真实项目数据、两条图纸切换、5 条批注、手机验证码登录 tab。1440×900 + 390×844 审计：无横向溢出、控制台 0 error。</span>
+    <span>详细方向卡：<a href="directions.md">directions.md</a></span>
+  </div>
+</div>
+</body>
+</html>
