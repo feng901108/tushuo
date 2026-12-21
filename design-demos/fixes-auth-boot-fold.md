@@ -1,7 +1,7 @@
 # 登录闪烁 + 画布批注卡片折叠 · 落地记录
 
-日期：2026-12-21（HEAD `e2c1270` 之后）· 未 commit / 未 push / 未部署
-相关 Timeline：tree=`fe62f3f826e8d5c3`，tasks=`auth-flash`、`note-fold`、`verify`
+日期：2026-12-21（HEAD `e2c1270` 之后）· 已提交 `51d2108` 并部署生产
+相关 Timeline：tree=`fe62f3f826e8d5c3`，tasks=`auth-flash`、`note-fold`、`verify`、`publish`
 后端 `server/index.mjs`、API、数据模型、路由与打印合成逻辑均未改。
 
 ---
