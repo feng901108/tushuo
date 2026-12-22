@@ -17,8 +17,8 @@
 - **多图纸 / 短信 / 分享截图**：[手机验证码登录](./demo/screenshot-multi-login.png) · [项目图纸文件夹](./demo/screenshot-multi-drawings.png) · [分享链接管理](./demo/screenshot-multi-share.png) · [公开只读页](./demo/screenshot-multi-public-share.png)
 - **界面主题**：当前界面为「石墨工作台 / Graphite Ops」，右上角与登录页可手动切换深色 / 浅色，选择保存在本机浏览器；首次默认深色。实现记录见 [`design-demos/implementation-notes.md`](./design-demos/implementation-notes.md)。
 - 手机 / 平板直接点上面链接即可；首页上传框下面也有「没带图纸？先看一个成品示例」。
-- DNS：`tushuo.spotlightculture.com` → A `101.43.223.181`（2026-12-19 通过腾讯云 DNSPod API 添加）；HTTPS 证书由 Caddy 自动向 Let's Encrypt 申请，自动续期。
-- 服务器：腾讯云 101.43.223.181；容器 `tushuo-app`；部署与重新发布见 [`docs/公网访问.md`](./docs/公网访问.md)。
+- DNS：`tushuo.spotlightculture.com` → A `115.190.209.140`（2026-12-22 从腾讯云 101.43.223.181 迁移到数据中台同机）；HTTPS 证书由 OpenResty 上的 Let's Encrypt 证书（certbot 自动续期）。
+- 服务器：与 spotlight 数据中台同一台 `juguang-volc`（115.190.209.140）；容器 `tushuo-app`（127.0.0.1:8790，OpenResty 反代）；部署与重新发布见 [`docs/迁移到数据中台服务器-20261222.md`](./docs/迁移到数据中台服务器-20261222.md)。
 
 > 早期临时借用的 `gongxiao.spotlightculture.com/tushuo/` 路径和 nip.io 备用入口已下线，不再使用。`tushuo.spotlightculture.com` 与 `gongxiao.spotlightculture.com` 共用同一台 Caddy（按域名分流），原有供销社/公众号系统不受影响。
 
