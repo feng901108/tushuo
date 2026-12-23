@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { DragEvent } from 'react'
 import {
   AlertCircle,
   ArrowLeft,
@@ -71,6 +70,7 @@ import { Wordmark } from './Logo'
 import ThemeToggle from './ThemeToggle'
 import { readFoldedIds, writeFoldedIds } from '../foldState'
 import { HelpModal, PrintModal, ShareModal } from './Modals'
+import ImageLightbox from './ImageLightbox'
 import type { PrintUiState } from './Modals'
 
 interface WorkspaceProps {
@@ -152,7 +152,8 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
   const [printState, setPrintState] = useState<PrintUiState | null>(null)
   const [shareOpen, setShareOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
-  const [dragOverCanvas, setDragOverCanvas] = useState(false)
+  const [dragOverWorkspace, setDragOverWorkspace] = useState(false)
+  const [lightboxId, setLightboxId] = useState<string | null>(null)
   const [drawingBusy, setDrawingBusy] = useState<DrawingBusy | null>(null)
   const [deletingDrawingId, setDeletingDrawingId] = useState('')
   const [drawingsOpen, setDrawingsOpen] = useState(false)
@@ -752,18 +753,108 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
     const mediaFiles = files
       .map((file) => ({ file, kind: kindOfMedia(file) }))
       .filter((entry): entry is { file: File; kind: 'image' | 'video' } => entry.kind !== null)
+    const ignored = files.length - mediaFiles.length
     if (mediaFiles.length === 0) {
       notify('这里只接收参考图片和视频；DWG / DXF 图纸请在首页上传，或在右侧更换图纸。', 'error')
       return
     }
+    if (ignored > 0) notify(`已忽略 ${ignored} 个不支持的文件；只接收图片（PNG/JPG/WEBP/GIF/AVIF）或视频（MP4/WEBM/MOV）。`, 'error')
     setPlacing(null)
+    const rect = view.canvas.getBoundingClientRect()
+    // Multiple files get a small staircase offset, clamped inside the visible
+    // canvas so a pasted/dropped batch never lands outside the viewport.
+    const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
     for (let index = 0; index < mediaFiles.length; index++) {
       const { file, kind } = mediaFiles[index]
-      const offset = index * 22
-      const anchor = clientPointToWorld(view, clientX + offset, clientY + offset)
+      const offset = index * 24
+      const px = clamp(clientX + offset, rect.left + 24, Math.max(rect.left + 24, rect.right - 24))
+      const py = clamp(clientY + offset, rect.top + 24, Math.max(rect.top + 24, rect.bottom - 24))
+      const anchor = clientPointToWorld(view, px, py)
       await uploadMediaAt(file, kind, anchor)
     }
   }
+
+  // Latest drop handler for the window-level listeners below (avoids re-binding
+  // listeners on every render while keeping a non-stale closure).
+  const dropFilesRef = useRef<(files: File[], clientX: number, clientY: number) => void>(() => {})
+  dropFilesRef.current = (files, clientX, clientY) => { void placeDroppedFiles(files, clientX, clientY) }
+
+  const mediaImportEnabled = canAnnotate && loadState === 'ready' && !!view
+    && !printMode && !placing && !regionTool && !uploadingMedia && !drawingBusy && !deletingDrawingId
+    && !printState && !shareOpen && !helpOpen && !drawingsOpen && !lightboxId
+
+  // Whole-workspace drag & drop + clipboard paste for image / video annotations.
+  // Window listeners are active only while the workspace is editable and idle.
+  // Text-only drags / pastes return before preventDefault, so typing / pasting
+  // text in inputs and textareas behaves exactly as before.
+  useEffect(() => {
+    if (!mediaImportEnabled || !view) return
+    let depth = 0
+    const hasFiles = (event: DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes('Files')
+    const onDragEnter = (event: DragEvent) => {
+      if (!hasFiles(event)) return
+      depth += 1
+      setDragOverWorkspace(true)
+    }
+    const onDragOver = (event: DragEvent) => {
+      if (!hasFiles(event)) return
+      event.preventDefault()
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+      setDragOverWorkspace(true)
+    }
+    const onDragLeave = (event: DragEvent) => {
+      if (!hasFiles(event)) return
+      depth = Math.max(0, depth - 1)
+      if (depth === 0) setDragOverWorkspace(false)
+    }
+    const onDrop = (event: DragEvent) => {
+      if (!hasFiles(event)) return
+      event.preventDefault()
+      depth = 0
+      setDragOverWorkspace(false)
+      const files = Array.from(event.dataTransfer?.files ?? [])
+      if (!files.length) return
+      const rect = view.canvas.getBoundingClientRect()
+      const inside = event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom
+      const x = inside ? event.clientX : rect.left + rect.width / 2
+      const y = inside ? event.clientY : rect.top + rect.height / 2
+      dropFilesRef.current(files, x, y)
+    }
+    const onPaste = (event: ClipboardEvent) => {
+      if (event.defaultPrevented) return
+      const data = event.clipboardData
+      if (!data) return
+      const files: File[] = Array.from(data.files ?? [])
+      if (files.length === 0 && data.items) {
+        for (const item of Array.from(data.items)) {
+          if (item.kind !== 'file') continue
+          const file = item.getAsFile()
+          if (file) files.push(file)
+        }
+      }
+      // No file (plain text / html / rich text) → leave the default paste alone.
+      if (files.length === 0) return
+      event.preventDefault()
+      const rect = view.canvas.getBoundingClientRect()
+      dropFilesRef.current(files, rect.left + rect.width / 2, rect.top + rect.height / 2)
+    }
+    const onBlur = () => { depth = 0; setDragOverWorkspace(false) }
+    window.addEventListener('dragenter', onDragEnter)
+    window.addEventListener('dragover', onDragOver)
+    window.addEventListener('dragleave', onDragLeave)
+    window.addEventListener('drop', onDrop)
+    window.addEventListener('paste', onPaste)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter)
+      window.removeEventListener('dragover', onDragOver)
+      window.removeEventListener('dragleave', onDragLeave)
+      window.removeEventListener('drop', onDrop)
+      window.removeEventListener('paste', onPaste)
+      window.removeEventListener('blur', onBlur)
+      setDragOverWorkspace(false)
+    }
+  }, [mediaImportEnabled, view])
 
   /* -------------------------- Drawing upload ------------------------- */
 
@@ -1015,6 +1106,7 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
+      if (lightboxId) return
       if (isTypingTarget(event.target)) {
         ;(event.target as HTMLElement).blur()
         return
@@ -1048,33 +1140,11 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [shareOpen, helpOpen, printState, printMode, placing, regionTool, selectedId, closePrint])
+  }, [shareOpen, helpOpen, printState, printMode, placing, regionTool, selectedId, closePrint, lightboxId])
 
-  const onStageDragEnter = (event: DragEvent<HTMLElement>) => {
-    if (!canAnnotate || !view) return
-    if (Array.from(event.dataTransfer.types ?? []).includes('Files')) {
-      event.preventDefault()
-      setDragOverCanvas(true)
-    }
-  }
-
-  const onStageDragOver = (event: DragEvent<HTMLElement>) => {
-    if (!canAnnotate || !view) return
-    if (Array.from(event.dataTransfer.types ?? []).includes('Files')) {
-      event.preventDefault()
-      event.dataTransfer.dropEffect = 'copy'
-      setDragOverCanvas(true)
-    }
-  }
-
-  const onStageDrop = (event: DragEvent<HTMLElement>) => {
-    if (!canAnnotate || !view) return
-    event.preventDefault()
-    setDragOverCanvas(false)
-    if (printMode || placing || regionTool) return
-    const files = Array.from(event.dataTransfer.files ?? [])
-    if (files.length) void placeDroppedFiles(files, event.clientX, event.clientY)
-  }
+  useEffect(() => {
+    setLightboxId(null)
+  }, [activeDrawingId])
 
   /* -------------------------- Derived view data ------------------------- */
 
@@ -1082,6 +1152,13 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
   const activeIndex = activeItem ? drawingItems.findIndex((item) => item.id === activeItem.id) : -1
   const isBlocked = printMode || !!placing || !!uploadingMedia || !!drawingBusy || !!deletingDrawingId || !!regionTool
   const title = project.title || '未命名图纸项目'
+  const lightboxItem = lightboxId
+    ? project.items.find((item) => item.id === lightboxId && item.type === 'image' && item.assetId) ?? null
+    : null
+  const openImageLightbox = useCallback((item: BoardItem) => {
+    if (item.type !== 'image' || !item.assetId) return
+    setLightboxId(item.id)
+  }, [])
   const foldedCount = drawingItems.reduce((count, item) => count + (foldedIds.has(item.id) ? 1 : 0), 0)
   const allFolded = drawingItems.length > 0 && foldedCount === drawingItems.length
   const noneFolded = foldedCount === 0
@@ -1266,12 +1343,6 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
         ref={stageRef}
         className="stage"
         data-testid="stage"
-        onDragEnter={onStageDragEnter}
-        onDragOver={onStageDragOver}
-        onDragLeave={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragOverCanvas(false)
-        }}
-        onDrop={onStageDrop}
       >
         <div className="stage-main">
         <div ref={hostRef} className="cad-host" aria-label="CAD 图纸画布" data-testid="cad-canvas" />
@@ -1288,6 +1359,7 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
             onSelect={selectItem}
             onMove={(id, x, y) => patchItem(id, { x, y })}
             onToggleCollapse={setItemFolded}
+            onOpenImage={openImageLightbox}
           />
         ) : null}
 
@@ -1455,13 +1527,6 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
           </div>
         ) : null}
 
-        {dragOverCanvas && canAnnotate ? (
-          <div className="canvas-drop-hint" aria-hidden="true">
-            <span><ImagePlus size={26} /></span>
-            <strong>松手，就把参考图 / 视频放在这里</strong>
-            <small>落点就是鼠标所在的位置；之后随时可以拖动</small>
-          </div>
-        ) : null}
         </div>
 
         <aside
@@ -1488,7 +1553,17 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
               <div className="detail-body">
                 <div className="detail-preview" style={{ borderColor: PALETTES[activeItem.color ?? 'clay'].accentSoft }}>
                   {activeItem.type === 'image' && activeItem.assetId ? (
-                    <img src={assetUrlFor(activeItem.assetId)} alt={activeItem.title || '参考图片'} />
+                    <button
+                      type="button"
+                      className="detail-image-open"
+                      data-testid="detail-open-image"
+                      aria-label={`查看大图：${activeItem.title || '参考图片'}`}
+                      title="点击查看大图"
+                      onClick={() => openImageLightbox(activeItem)}
+                    >
+                      <img src={assetUrlFor(activeItem.assetId)} alt={activeItem.title || '参考图片'} />
+                      <span className="detail-image-zoom" aria-hidden="true"><Maximize2 size={14} /> 查看大图</span>
+                    </button>
                   ) : activeItem.type === 'video' && activeItem.assetId ? (
                     <video src={assetUrlFor(activeItem.assetId)} poster={activeItem.poster} controls playsInline preload="metadata" />
                   ) : activeItem.type === 'note' ? (
@@ -1768,6 +1843,15 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
       </main>
       </div>
 
+      {dragOverWorkspace && canAnnotate && view ? (
+        <div className="workspace-drop-hint" role="status" data-testid="workspace-drop-hint">
+          <span className="workspace-drop-icon"><ImagePlus size={28} aria-hidden="true" /></span>
+          <strong>松手上传图片 / 视频为批注</strong>
+          <small>落在画布内就贴在落点 · 落在顶栏、目录或审阅栏会放到画布中心</small>
+          <span className="workspace-drop-formats">支持 PNG / JPG / WEBP / GIF / AVIF · MP4 / WEBM / MOV</span>
+        </div>
+      ) : null}
+
       <input
         ref={mediaInputRef}
         className="visually-hidden"
@@ -1878,6 +1962,16 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
           onPrint={printPreview}
           onDownloadPdf={() => void downloadPdfFile()}
           onDownloadPng={downloadPng}
+        />
+      ) : null}
+
+      {lightboxItem && lightboxItem.assetId ? (
+        <ImageLightbox
+          src={assetUrlFor(lightboxItem.assetId)}
+          title={lightboxItem.title}
+          body={lightboxItem.body}
+          alt={lightboxItem.title || '参考图片'}
+          onClose={() => setLightboxId(null)}
         />
       ) : null}
 

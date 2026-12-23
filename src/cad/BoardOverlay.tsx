@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
-import { ChevronUp, GripVertical } from 'lucide-react'
+import { ChevronUp, GripVertical, Maximize2 } from 'lucide-react'
 import type { AcTrView2d } from '@mlightcad/cad-simple-viewer'
 import { DEFAULT_WIDTH, ITEM_TYPE_LABEL, PALETTES } from '../types'
 import type { BoardItem } from '../types'
@@ -18,6 +18,8 @@ interface BoardOverlayProps {
   onSelect: (id: string | null) => void
   onMove: (id: string, x: number, y: number) => void
   onToggleCollapse: (id: string, collapsed: boolean) => void
+  /** Open the big-image viewer for an image annotation. */
+  onOpenImage: (item: BoardItem) => void
 }
 
 interface DragState {
@@ -30,6 +32,8 @@ interface DragState {
   anchorClientX: number
   anchorClientY: number
   moved: boolean
+  /** A tap (not a drag) that started on an image thumbnail opens the viewer. */
+  openImageOnTap: boolean
 }
 
 function annotationScale(view: AcTrView2d): { scale: number; ratio: number } {
@@ -58,7 +62,8 @@ export default function BoardOverlay({
   collapsedIds,
   onSelect,
   onMove,
-  onToggleCollapse
+  onToggleCollapse,
+  onOpenImage
 }: BoardOverlayProps) {
   const overlayRef = useRef<HTMLDivElement | null>(null)
   const itemRefs = useRef(new Map<string, HTMLDivElement>())
@@ -125,6 +130,9 @@ export default function BoardOverlay({
     if (readOnly) {
       // A tap (even with a slight finger movement) should still open the note.
       onSelect(item.id)
+      if (item.type === 'image' && (event.target as HTMLElement).closest('.item-image-thumb')) {
+        onOpenImage(item)
+      }
       return
     }
     if (event.button !== 0 && event.pointerType === 'mouse') return
@@ -148,7 +156,8 @@ export default function BoardOverlay({
       startY: event.clientY,
       anchorClientX: startAnchorClientX,
       anchorClientY: startAnchorClientY,
-      moved: false
+      moved: false,
+      openImageOnTap: item.type === 'image' && !!(event.target as HTMLElement).closest('.item-image-thumb')
     }
     try {
       handle.setPointerCapture(event.pointerId)
@@ -186,6 +195,7 @@ export default function BoardOverlay({
       dragRef.current = null
       drag.node.classList.remove('is-dragging')
       if (!drag.moved || cancelled) {
+        if (!drag.moved && !cancelled && drag.openImageOnTap) onOpenImage(item)
         positionAll()
         return
       }
@@ -425,7 +435,37 @@ export default function BoardOverlay({
                 {item.type === 'image' && (
                   <div className="item-media item-media-image">
                     {assetUrl ? (
-                      <img src={assetUrl} alt={titleText || '设计参考图片'} draggable={false} loading="lazy" />
+                      <>
+                        <img
+                          src={assetUrl}
+                          alt={titleText || '设计参考图片'}
+                          draggable={false}
+                          loading="lazy"
+                          className="item-image-thumb"
+                          data-testid={`item-image-${item.id}`}
+                          role="button"
+                          tabIndex={0}
+                          aria-label={`查看大图：${titleText || '设计参考图片'}`}
+                          title="点击查看大图（按住可拖动）"
+                          onKeyDown={(event) => {
+                            if (event.key !== 'Enter' && event.key !== ' ') return
+                            event.preventDefault()
+                            event.stopPropagation()
+                            onOpenImage(item)
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="item-zoom-btn"
+                          data-testid={`item-zoom-${item.id}`}
+                          aria-label={`查看大图：${titleText || '设计参考图片'}`}
+                          title="查看大图"
+                          onPointerDown={(event) => event.stopPropagation()}
+                          onClick={(event) => { event.stopPropagation(); onOpenImage(item) }}
+                        >
+                          <Maximize2 size={14} aria-hidden="true" />
+                        </button>
+                      </>
                     ) : (
                       <div className="media-fallback">图片丢失</div>
                     )}

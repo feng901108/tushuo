@@ -1534,6 +1534,174 @@ html[data-theme] .credential-note { color: var(--g-text-3); font-size: 11.5px; l
 html[data-theme] .share-art { border-color: var(--g-line); background: var(--g-bg-2); }
 
 /* --------------------------------------------------------------------------
+   Paste / whole-workspace drop upload + image lightbox
+   -------------------------------------------------------------------------- */
+html[data-theme] .workspace-drop-hint {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  background: rgba(4, 8, 13, 0.72);
+  backdrop-filter: blur(2px);
+  color: #f2f6fb;
+  text-align: center;
+  pointer-events: none;
+}
+html[data-theme] .workspace-drop-hint::before {
+  content: "";
+  position: absolute;
+  inset: 12px;
+  border: 2px dashed rgba(127, 176, 255, 0.85);
+  border-radius: 16px;
+}
+html[data-theme] .workspace-drop-icon {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 60px;
+  height: 60px;
+  margin-bottom: 4px;
+  border-radius: 14px;
+  background: rgba(61, 125, 255, 0.24);
+  color: #cfe1ff;
+}
+html[data-theme] .workspace-drop-hint strong { position: relative; font-size: 22px; font-weight: 600; letter-spacing: -0.01em; }
+html[data-theme] .workspace-drop-hint small { position: relative; font-size: 13px; color: #c7d4e3; }
+html[data-theme] .workspace-drop-formats { position: relative; margin-top: 2px; font-family: var(--font-mono); font-size: 11.5px; color: #93a6ba; }
+
+/* image thumbnail: click / tap to open the viewer, drag still moves the card */
+html[data-theme] .item-media-image { position: relative; }
+html[data-theme] .item-image-thumb { cursor: zoom-in; }
+html[data-theme] .item-zoom-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  border-radius: 6px;
+  background: rgba(8, 12, 18, 0.62);
+  color: #fff;
+  cursor: pointer;
+  backdrop-filter: blur(3px);
+}
+html[data-theme] .item-zoom-btn:hover { background: rgba(8, 12, 18, 0.86); border-color: rgba(255, 255, 255, 0.75); }
+
+/* detail-panel preview image → button opening the viewer */
+html[data-theme] .detail-image-open {
+  position: relative;
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: zoom-in;
+}
+html[data-theme] .detail-image-open img { display: block; width: 100%; max-height: 190px; object-fit: contain; background: var(--g-surface-2); }
+html[data-theme] .detail-image-zoom {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: rgba(8, 12, 18, 0.72);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 500;
+  pointer-events: none;
+}
+
+/* lightweight big-image viewer (portal in <body>; dark regardless of theme) */
+html[data-theme] .image-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  background: rgba(3, 6, 10, 0.92);
+  color: #f3f7fb;
+  overflow: hidden;
+}
+html[data-theme] .lightbox-frame {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 92vw;
+  max-height: 100%;
+  min-width: 0;
+  margin: 0;
+  outline: none;
+}
+html[data-theme] .lightbox-bar { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; min-width: 0; }
+html[data-theme] .lightbox-titles { min-width: 0; }
+html[data-theme] .lightbox-kicker { display: block; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; color: #9fb2c6; text-transform: uppercase; }
+html[data-theme] .lightbox-bar h2 {
+  margin: 4px 0 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: #fff;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+html[data-theme] .lightbox-bar p {
+  max-width: 720px;
+  margin: 4px 0 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #c6d3e1;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+html[data-theme] .lightbox-close {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+html[data-theme] .lightbox-close:hover { background: rgba(255, 255, 255, 0.18); border-color: rgba(255, 255, 255, 0.55); color: #fff; }
+html[data-theme] .lightbox-stage { display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0; }
+html[data-theme] .lightbox-image {
+  display: block;
+  max-width: 100%;
+  max-height: 84vh;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 6px;
+  background: #fff;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.6);
+  user-select: none;
+  -webkit-user-drag: none;
+}
+html[data-theme] .lightbox-hint { margin: 0; text-align: center; font-size: 11.5px; color: #93a6ba; }
+
+/* --------------------------------------------------------------------------
    Responsive adjustments
    -------------------------------------------------------------------------- */
 @media (max-width: 1080px) {
@@ -1614,6 +1782,13 @@ html[data-theme] .share-art { border-color: var(--g-line); background: var(--g-b
   html[data-theme] .view-tools { left: 8px; top: 40%; padding: 4px; }
   html[data-theme] .view-tools button { width: 34px; height: 34px; }
   html[data-theme] .fold-bar { bottom: 54px; padding: 2px; }
+  html[data-theme] .lightbox-bar h2 { font-size: 15px; }
+  html[data-theme] .lightbox-bar p { font-size: 12px; -webkit-line-clamp: 2; }
+  html[data-theme] .lightbox-hint { font-size: 10.5px; }
+  html[data-theme] .lightbox-frame { gap: 8px; }
+  html[data-theme] .workspace-drop-hint strong { font-size: 18px; }
+  html[data-theme] .workspace-drop-hint small { font-size: 12px; }
+  html[data-theme] .workspace-drop-formats { font-size: 10.5px; }
   html[data-theme] .fold-btn { height: 32px; padding: 0 9px; font-size: 12px; }
   html[data-theme] .fold-count,
   html[data-theme] .fold-sep { display: none; }

@@ -129,3 +129,5 @@
 ---
 
 2026-12-21 后续（HEAD e2c1270 之后）：**登录闪烁修复（auth boot）+ 画布批注卡片折叠**，见 `design-demos/fixes-auth-boot-fold.md`。
+
+2026-12-23 后续：**粘贴 / 整页拖拽上传批注附件 + 图片批注大图查看**，见 `design-demos/fixes-paste-lightbox.md`。
