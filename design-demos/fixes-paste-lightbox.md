@@ -1,7 +1,7 @@
 # 粘贴 / 整页拖拽上传批注附件 + 图片批注大图查看
 
-日期：2026-12-23（HEAD `29d6ef7` 之上）· 未 commit / push / 部署
-相关 Timeline：tree=`c2ed345cc74f136f`，tasks=`paste-drop`、`image-lightbox`、`verify`
+日期：2026-12-23 · commit `3e7039b`，已部署到 juguang-volc
+相关 Timeline：tree=`c2ed345cc74f136f`，tasks=`paste-drop`、`image-lightbox`、`verify`、`publish`
 未改 `server/index.mjs`、API、数据类型、`src/print.ts`、CAD 坐标换算。
 
 ---
