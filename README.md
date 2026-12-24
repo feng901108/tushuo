@@ -13,6 +13,7 @@
 - **工作台**：https://tushuo.spotlightculture.com/
 - **示例项目**（登录后打开；客户账号需管理员分配）：https://tushuo.spotlightculture.com/p/p_8ceb32cd72
 - **源代码**：公开在 [https://github.com/feng901108/tushuo](https://github.com/feng901108/tushuo)（AGPL-3.0-only）；登录页 / 帮助里也有「查看源代码」。
+- **聚光账户中心 SSO（2026-12-24，分支 `feat/sso-login`，未部署）**：从 `https://id.spotlightculture.com/account`「我的应用 → 图说」点一次即可进入图说（服务端用一次性票据向主平台兑换身份，再按本地账号映射建立 `tushuo_session`）。冯京 team 账号按飞书 unionId 匹配；两个 client 账号尚无统一 IdentityAccount，暂不能 SSO。详见 [`docs/公网访问.md`](./docs/公网访问.md) 的 SSO 段。
 - **账号功能截图**：[登录页](./demo/screenshot-accounts-login.png) · [管理后台](./demo/screenshot-accounts-admin.png) · [客户首页](./demo/screenshot-accounts-client-home.png) · [客户批注](./demo/screenshot-accounts-client-board.png) · [团队成员](./demo/screenshot-accounts-team.png)
 - **多图纸 / 短信 / 分享截图**：[手机验证码登录](./demo/screenshot-multi-login.png) · [项目图纸文件夹](./demo/screenshot-multi-drawings.png) · [分享链接管理](./demo/screenshot-multi-share.png) · [公开只读页](./demo/screenshot-multi-public-share.png)
 - **界面主题**：当前界面为「石墨工作台 / Graphite Ops」，右上角与登录页可手动切换深色 / 浅色，选择保存在本机浏览器；首次默认深色。实现记录见 [`design-demos/implementation-notes.md`](./design-demos/implementation-notes.md)。
@@ -91,6 +92,7 @@ pnpm dev
 | `VITE_CAD_DATA_BASE_URL` | jsDelivr 上 `mlightcad/cad-data@main` | MLightCAD 的字体 / 资源 baseUrl，构建时生效；国内 / 离线部署请换成有授权的自托管镜像 |
 | `VITE_DEMO_SHARE_PATH` | 页面示例链接，可选 | 首页示例链接路径；可用新公开分享 `/s/sh_…` 或项目入口 `/p/…?k=…`（账号模式仍需登录）；不想要示例可留空后重新 `pnpm build` |
 | `CHROME_PATH` | 自动查找 | 仅 E2E 测试用 Chrome 可执行文件路径 |
+| `PLATFORM_SSO_EXCHANGE_URL` | 未配置（关闭） | 服务端专用：聚光账户中心一次性 SSO 兑换地址（如 `https://id.spotlightculture.com/api/account/sso/exchange`）；不写进前端 `.env`。见 [`docs/公网访问.md`](./docs/公网访问.md) 的 SSO 段 |
 
 > `.env` 会被 Vite 读取并在构建时写入前端；改过 `.env` 后要重新 `pnpm build`。
 

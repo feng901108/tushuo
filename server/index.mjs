@@ -296,6 +296,21 @@ function loadSmsConfig() {
   return cfg.secretId && cfg.secretKey && cfg.sdkAppId && cfg.signName && cfg.templateId ? cfg : null
 }
 
+// 聚光账户中心一次性 SSO（2026-12-24）：服务端向主平台兑换 ticket 的地址。
+// 只读服务端 env，不写死生产域名；未配置 = 不启用聚光账号登录（原有飞书 / 手机号 / 管理员入口不受影响）。
+function loadSsoConfig() {
+  const raw = String(process.env.PLATFORM_SSO_EXCHANGE_URL || '').trim()
+  if (!raw) return null
+  try {
+    const parsed = new URL(raw)
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null
+    return { exchangeUrl: parsed.toString() }
+  } catch {
+    console.warn('[tushuo] PLATFORM_SSO_EXCHANGE_URL 不是合法的 URL，聚光账号登录未启用')
+    return null
+  }
+}
+
 function sanitizeNextPath(raw) {
   if (typeof raw !== 'string') return '/'
   const value = raw.trim()
@@ -574,6 +589,8 @@ export function createApp(options = {}) {
   let feishuConfig = options.feishuConfig !== undefined ? options.feishuConfig : loadFeishuConfig()
   if (!authEnabled) feishuConfig = null
   const smsConfig = authEnabled ? (options.smsConfig !== undefined ? options.smsConfig : loadSmsConfig()) : null
+  const ssoConfig = authEnabled ? (options.ssoConfig !== undefined ? options.ssoConfig : loadSsoConfig()) : null
+  const ssoEnabled = !!(ssoConfig && typeof ssoConfig.exchangeUrl === 'string' && ssoConfig.exchangeUrl)
   let accountsWriteTail = Promise.resolve()
   function withAccountsLock(task) {
     const run = accountsWriteTail.then(task, task)
@@ -1003,6 +1020,76 @@ export function createApp(options = {}) {
     }
   }
 
+  // ─── 聚光账户中心一次性 SSO（2026-12-24）────────────────────────────
+  // 服务端拿 ticket 去主平台兑换身份声明；不信任客户端传的 identityId / unionId / phone。
+  // 只用身份允许的 kind：team ← active team_employee；client ← active partner_client。
+  // 不自动新建图说账号；无匹配 / 类型不符 / 停用 / 多匹配都拒绝并回登录页带 loginError。
+  async function exchangePlatformSsoTicket(ticket) {
+    let response
+    try {
+      response = await fetch(ssoConfig.exchangeUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ ticket, appKey: 'tushuo' }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(10_000)
+      })
+    } catch (error) {
+      console.warn(`[tushuo] 聚光账户中心 SSO 兑换请求失败：${error.message}`)
+      return null
+    }
+    let json = null
+    try { json = await response.json() } catch { /* reported below */ }
+    if (!response.ok || !isObject(json) || json.code !== 0 || !isObject(json.data)) {
+      console.warn(`[tushuo] 聚光账户中心 SSO 兑换被拒绝（HTTP ${response.status}）`)
+      return null
+    }
+    const data = json.data
+    if (data.appKey !== 'tushuo' || typeof data.identityId !== 'string' || !data.identityId) return null
+    const allowedKinds = Array.isArray(data.allowedKinds)
+      ? data.allowedKinds.filter((kind) => kind === 'team' || kind === 'client')
+      : []
+    return {
+      identityId: data.identityId,
+      allowedKinds,
+      unionId: typeof data.unionId === 'string' && data.unionId ? data.unionId : null,
+      phone: typeof data.phone === 'string' && data.phone ? data.phone : null
+    }
+  }
+
+  /** 本地账号解析：显式链接优先 → team(unionId) / client(phone) 匹配 → kind / active 校验。 */
+  function resolveSsoAccount(claim) {
+    const allowed = new Set(claim.allowedKinds)
+    if (allowed.size === 0) return { reason: 'sso_denied' }
+    const explicit = accountsStore.accounts.find(
+      (entry) => typeof entry.identityId === 'string' && entry.identityId === claim.identityId
+    )
+    let candidate = explicit || null
+    if (!candidate) {
+      const matches = new Map()
+      if (claim.unionId) {
+        for (const entry of accountsStore.accounts) {
+          if (entry.kind === 'team' && typeof entry.feishuUnionId === 'string' &&
+              entry.feishuUnionId && entry.feishuUnionId === claim.unionId) matches.set(entry.id, entry)
+        }
+      }
+      if (claim.phone) {
+        const phone = normalizePhone(claim.phone)
+        if (phone) {
+          for (const entry of accountsStore.accounts) {
+            if (entry.kind === 'client' && normalizePhone(entry.phone) === phone) matches.set(entry.id, entry)
+          }
+        }
+      }
+      if (matches.size === 0) return { reason: 'sso_unlinked' }
+      if (matches.size > 1) return { reason: 'sso_ambiguous' }
+      candidate = [...matches.values()][0]
+    }
+    if (!allowed.has(candidate.kind)) return { reason: 'sso_mismatch' }
+    if (candidate.status !== 'active') return { reason: 'sso_disabled' }
+    return { account: candidate }
+  }
+
   app.get('/api/auth/status', (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
     const account = authEnabled ? resolveSessionAccount(req) : null
@@ -1085,6 +1172,43 @@ export function createApp(options = {}) {
     res.setHeader('Set-Cookie', feishuStateCookie(req, '', 0))
     appendSetCookie(res, accessCookie(req, sessionTokenFor(sessionSecret, account.id, sessionVersionOf(account), sessionDays), Math.round(sessionDays * 86400)))
     res.redirect(302, verified.next)
+  }))
+
+  // 聚光账户中心「我的应用 → 图说」→ 302 到这里（ticket 一次性、90s、绑定 appKey=tushuo）。
+  // 服务端向主平台兑换后匹配本地图说账号，用现有 tushuo_session 机制建立会话；
+  // 不自动建号、不自动写 identityId、不改动既有飞书 / 手机号 / 管理员应急登录。
+  app.get('/api/auth/sso/callback', asyncHandler(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store')
+    const fail = (reason) => res.redirect(302, `/?loginError=${reason}`)
+    if (!authEnabled || !ssoEnabled) return fail('sso_unavailable')
+    const ticket = typeof req.query.ticket === 'string' ? req.query.ticket.trim() : ''
+    if (!ticket) return fail('sso_invalid')
+    const claim = await exchangePlatformSsoTicket(ticket)
+    if (!claim) return fail('sso_invalid')
+    const resolved = resolveSsoAccount(claim)
+    if (!resolved.account) return fail(resolved.reason)
+
+    let saved
+    try {
+      saved = await withAccountsLock(async () => {
+        const fresh = accountsStore.accounts.find((entry) => entry.id === resolved.account.id)
+        if (!fresh) return { reason: 'sso_unlinked' }
+        if (fresh.status !== 'active') return { reason: 'sso_disabled' }
+        if (!claim.allowedKinds.includes(fresh.kind)) return { reason: 'sso_mismatch' }
+        const now = new Date().toISOString()
+        fresh.lastLoginAt = now
+        fresh.updatedAt = now
+        saveAccounts()
+        return { account: fresh }
+      })
+    } catch (error) {
+      console.error('[tushuo] 保存 SSO 登录状态失败：', error.message)
+      return fail('sso_invalid')
+    }
+    if (!saved.account) return fail(saved.reason || 'sso_invalid')
+
+    appendSetCookie(res, accessCookie(req, sessionTokenFor(sessionSecret, saved.account.id, sessionVersionOf(saved.account), sessionDays), Math.round(sessionDays * 86400)))
+    res.redirect(302, sanitizeNextPath(typeof req.query.next === 'string' ? req.query.next : '/'))
   }))
 
   app.post('/api/auth/sms/send', authJson, asyncHandler(async (req, res) => {
@@ -1784,6 +1908,7 @@ export function createApp(options = {}) {
   app.locals.accessEnabled = authEnabled
   app.locals.feishuEnabled = feishuEnabled
   app.locals.smsEnabled = smsEnabled
+  app.locals.ssoEnabled = ssoEnabled
   return app
 }
 

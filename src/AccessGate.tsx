@@ -23,7 +23,15 @@ const FEISHU_ERRORS: Record<string, string> = {
   feishu_state: '飞书登录已过期，请重新点击飞书登录。',
   feishu_failed: '飞书登录失败，请稍后再试。',
   feishu_disabled: '这个团队账号已被管理员停用。',
-  feishu_forbidden: '这个飞书账号不在公司范围内，无法登录。'
+  feishu_forbidden: '这个飞书账号不在公司范围内，无法登录。',
+  // 聚光账户中心一次性 SSO（2026-12-24）失败提示
+  sso_unavailable: '聚光账号登录尚未配置，请使用手机号或管理员账号登录。',
+  sso_invalid: '聚光账号登录票据无效或已过期，请返回聚光账户中心重新打开图说。',
+  sso_denied: '当前聚光身份无权访问图说。',
+  sso_unlinked: '这个聚光账号还没有关联图说账号，请联系管理员开通。',
+  sso_mismatch: '图说账号类型与当前聚光身份不匹配，请联系管理员。',
+  sso_ambiguous: '匹配到多个图说账号，请联系管理员确认关联关系。',
+  sso_disabled: '图说账号已停用，请联系管理员。'
 }
 
 function readLoginError(): string {
