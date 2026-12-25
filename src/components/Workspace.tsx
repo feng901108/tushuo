@@ -48,6 +48,7 @@ import {
   captureWorldBox,
   centerOnPoint,
   clientPointToWorld,
+  disposeRasterView,
   fitDrawing,
   getViewBox,
   initCadEngine,
@@ -60,6 +61,7 @@ import BoardOverlay from '../cad/BoardOverlay'
 import { composePrintImage, downloadDataUrl, downloadPdf, printDataUrl, readImageSize } from '../print'
 import type { PrintSession } from '../print'
 import { extractVideoPoster } from '../videoPoster'
+import { DRAWINGS_MAX, DRAWING_ACCEPT, DRAWING_FORMAT_ERROR, drawingExt, drawingKindByExt, inspectDrawingFile, isRasterDrawingExt } from '../drawingFiles'
 import { DEFAULT_WIDTH, ITEM_TYPE_LABEL, PALETTES } from '../types'
 import type { BoardItem, BoardPoint, Drawing, DrawingPatch, ItemColor, ItemType, Project, ProjectPatch, Role, ViewBox } from '../types'
 import PrintSelection from './PrintSelection'
@@ -361,11 +363,28 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
       try {
         const host = hostRef.current
         if (!host) throw new Error('画布容器还没有准备好')
+        disposeRasterView(host)
         const response = await fetch(assetUrlFor(drawing.assetId))
         if (!response.ok) throw new Error(`图纸文件读取失败（${response.status}）`)
         const buffer = await response.arrayBuffer()
         let loadedView: AcTrView2d
-        if (drawing.name.includes('矢量版') || drawing.size > 4 * 1024 * 1024) {
+        const raster = isRasterDrawingExt(drawing.ext)
+        if (raster) {
+          // PDF 页 / 图片：轻量 canvas 查看器（同一个 AcTrView2d 接口子集）。
+          const oldFly = host.querySelector<HTMLElement>('.flyfish-host')
+          if (oldFly) {
+            ;(oldFly as unknown as { __dispose?: () => void }).__dispose?.()
+            oldFly.remove()
+          }
+          host.classList.remove('is-flyfish')
+          const { loadRasterDrawing } = await import('../cad/rasterEngine')
+          loadedView = await loadRasterDrawing(host, buffer, {
+            ext: drawing.ext,
+            name: drawing.name,
+            page: drawing.page ?? 1,
+            savedView: drawing.view ?? null
+          })
+        } else if (drawing.name.includes('矢量版') || drawing.size > 4 * 1024 * 1024) {
           // Dense vector plans use flyfish-dev/cad-viewer's retained WebGL
           // renderer (worker parsing + viewport culling). It is loaded lazily.
           const { loadFlyfishDrawing } = await import('../cad/flyfishEngine')
@@ -383,7 +402,13 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
             ;(window as Window & { __tuShuoManager?: unknown }).__tuShuoManager = engine.manager
           }
         }
-        if (cancelled) return
+        if (cancelled) {
+          // 若加载期间用户已经切到别的图纸，别让这个查看器（及其全局钩子）留下来。
+          if ((loadedView as any).__raster || (loadedView as any).__flyfish) {
+            try { (loadedView as any).destroy?.() } catch { /* ignore */ }
+          }
+          return
+        }
         setView(loadedView)
         setLoadState('ready')
       } catch (error) {
@@ -398,8 +423,9 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
       cancelled = true
     }
     // drawing.view is only the initial framing; later view saves must not reload the file.
+    // drawing.id is required because multi-page PDF drawings share one assetId.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeDrawing?.assetId, project.id, accessKey, reloadKey, assetUrlFor])
+  }, [activeDrawing?.id, activeDrawing?.assetId, project.id, accessKey, reloadKey, assetUrlFor])
 
   useEffect(() => {
     if (import.meta.env.DEV && view) {
@@ -470,9 +496,10 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
   }, [view, loadState])
 
   useEffect(() => {
-    if (!view || !(view as unknown as { __flyfish?: boolean }).__flyfish) return
+    const disposable = view as unknown as { __flyfish?: boolean; __raster?: boolean; destroy?: () => void } | null
+    if (!disposable || (!disposable.__flyfish && !disposable.__raster)) return
     return () => {
-      try { (view as unknown as { destroy?: () => void }).destroy?.() } catch { /* ignore */ }
+      try { disposable.destroy?.() } catch { /* ignore */ }
     }
   }, [view])
 
@@ -755,7 +782,7 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
       .filter((entry): entry is { file: File; kind: 'image' | 'video' } => entry.kind !== null)
     const ignored = files.length - mediaFiles.length
     if (mediaFiles.length === 0) {
-      notify('这里只接收参考图片和视频；DWG / DXF 图纸请在首页上传，或在右侧更换图纸。', 'error')
+      notify('这里只接收参考图片和视频；DWG、DXF、PDF、图片图纸请用「添加图纸」上传。', 'error')
       return
     }
     if (ignored > 0) notify(`已忽略 ${ignored} 个不支持的文件；只接收图片（PNG/JPG/WEBP/GIF/AVIF）或视频（MP4/WEBM/MOV）。`, 'error')
@@ -867,21 +894,29 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
   }
 
   const handleDrawingFile = async (file: File) => {
-    if (role !== 'edit') return
-    const ext = file.name.split('.').pop()?.toLowerCase() ?? ''
-    if (ext !== 'dwg' && ext !== 'dxf') {
-      notify('请选择 .dwg 或 .dxf 格式的 CAD 图纸。', 'error')
+    if (role !== 'edit' || drawingBusy || deletingDrawingId) return
+    if (!drawingKindByExt(drawingExt(file.name))) {
+      notify(DRAWING_FORMAT_ERROR, 'error')
       return
     }
     setDrawingsOpen(false)
-    try { await settleSaves() } catch { /* 添加图纸不依赖当前保存是否成功 */ }
     setDrawingBusy({ fileName: file.name, percent: 0 })
     try {
+      // 先在本机检查 PDF 页数 / 图片能否解码，失败就不打扰服务端，也不留下脏数据。
+      const info = await inspectDrawingFile(file)
+      const remaining = DRAWINGS_MAX - projectRef.current.drawings.length
+      if (info.pages > remaining) {
+        throw new Error(info.pages > 1
+          ? `这个项目最多 ${DRAWINGS_MAX} 张图纸；这份 PDF 有 ${info.pages} 页，当前只剩 ${Math.max(0, remaining)} 张的位置。`
+          : `这个项目最多 ${DRAWINGS_MAX} 张图纸。`)
+      }
+      try { await settleSaves() } catch { /* 添加图纸不依赖当前保存是否成功 */ }
       const response = await uploadDrawing(
         projectRef.current.id,
         accessKey,
         file,
-        (percent) => setDrawingBusy({ fileName: file.name, percent })
+        (percent) => setDrawingBusy({ fileName: file.name, percent }),
+        { pages: info.pages }
       )
       const next: Project = {
         ...response.project,
@@ -896,7 +931,9 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
       setPlacing(null)
       setRegionTool(null)
       setLoadState('loading')
-      notify(`已添加图纸「${response.drawing.name}」`)
+      notify(info.pages > 1
+        ? `已添加 PDF「${file.name}」的 ${info.pages} 页，每页是一张图纸`
+        : `已添加图纸「${response.drawing.name}」`)
     } catch (error) {
       notify(errorMessage(error, '图纸上传失败，请重试'), 'error')
     } finally {
@@ -1209,7 +1246,7 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
               <h1 className="project-title-text">{title}</h1>
             )}
             <div className="project-subline">
-              <span className="engine-tag">DWG / DXF 白板</span>
+              <span className="engine-tag">CAD · PDF · 图片白板</span>
               {role === 'view' ? (
                 <span className="save-state readonly" data-testid="save-status"><Eye size={13} /> 只读分享</span>
               ) : (
@@ -1345,7 +1382,7 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
         data-testid="stage"
       >
         <div className="stage-main">
-        <div ref={hostRef} className="cad-host" aria-label="CAD 图纸画布" data-testid="cad-canvas" />
+        <div ref={hostRef} className="cad-host" aria-label="图纸画布" data-testid="cad-canvas" />
 
         {view ? (
           <BoardOverlay
@@ -1420,7 +1457,7 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
 
         {view && loadState === 'ready' ? (
           <>
-            <div className="canvas-note"><span className="note-dot" /> 白底 · 彩线 · 打印同屏</div>
+            <div className="canvas-note"><span className="note-dot" /> {activeDrawing && isRasterDrawingExt(activeDrawing.ext) ? '高清底图 · 打印同屏' : '白底 · 彩线 · 打印同屏'}</div>
             <div className="gesture-hint">滚轮缩放 · 按住空白拖动平移</div>
             <div className="mobile-hint">点编号看批注 · 双指放大</div>
             {refining ? (
@@ -1437,7 +1474,7 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
             <span className="eyebrow">OPENING DRAWING</span>
             <h2>正在打开图纸</h2>
             <p>{activeDrawing?.name}</p>
-            <span className="loading-sub">第一次会加载 DWG 解析器，稍等一下就好。</span>
+            <span className="loading-sub">首次会加载图纸解析器，稍等一下就好。</span>
           </div>
         ) : null}
 
@@ -1464,11 +1501,11 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
           <div className="empty-drawing" data-testid="empty-drawing">
             <span className="empty-art"><UploadCloud size={32} /></span>
             <span className="eyebrow">START WITH A DRAWING</span>
-            <h2>{role === 'edit' ? '先放上一张 CAD 图纸' : '图纸还没有准备好'}</h2>
-            <p>{role === 'edit' ? '支持 DWG、DXF，最大 300 MB。上传后会自动铺满视野，像看地图一样缩放。' : '项目负责人还没有上传图纸，请稍后再打开看看。'}</p>
+            <h2>{role === 'edit' ? '先放上一张图纸' : '图纸还没有准备好'}</h2>
+            <p>{role === 'edit' ? '支持 DWG、DXF、PDF 和图片（PNG/JPG/WEBP/GIF/AVIF），最大 300 MB。上传后会自动铺满视野，像看地图一样缩放。' : '项目负责人还没有上传图纸，请稍后再打开看看。'}</p>
             {role === 'edit' ? (
               <button type="button" className="btn primary big" onClick={openDrawingPicker}>
-                <UploadCloud size={18} /> 选择 DWG / DXF 图纸
+                <UploadCloud size={18} /> 添加第一张图纸
               </button>
             ) : null}
           </div>
@@ -1815,7 +1852,7 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
                 ) : (
                   <div className="drawing-copy">
                     <strong>还没有图纸</strong>
-                    <small>先上传一份 DWG / DXF</small>
+                    <small>点「添加图纸」上传 DWG、DXF、PDF 或图片</small>
                   </div>
                 )}
                 {role === 'edit' ? (
@@ -1867,7 +1904,7 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
         ref={drawingInputRef}
         className="visually-hidden"
         type="file"
-        accept=".dwg,.dxf"
+        accept={DRAWING_ACCEPT}
         data-testid="drawing-file-input"
         onChange={(event) => {
           const file = event.target.files?.[0]
@@ -1940,7 +1977,7 @@ export default function Workspace({ initialProject, accessKey, role, publicShare
                 <button type="button" className="btn primary" onClick={openDrawingPicker} disabled={!!drawingBusy || !!deletingDrawingId} data-testid="add-drawing-button">
                   <Plus size={16} /> 添加图纸
                 </button>
-                <span>支持 DWG / DXF；添加新图纸不会清空其他图纸的批注。</span>
+                <span>支持 DWG、DXF、PDF、图片；添加新图纸不会清空其他图纸的批注。</span>
               </div>
             ) : null}
           </section>

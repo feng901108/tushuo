@@ -1126,3 +1126,14 @@ button.save-state { cursor: pointer; }
   .share-row .copy-btn { flex: 1; }
   .share-row .share-delete { flex-shrink: 0; }
 }
+
+/* Home page: "新建空白画板" and "新建项目" sit side by side. */
+.index-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+@media (max-width: 760px) { .index-actions { flex-direction: column; } }
+
+/* PDF pages and photos run on our lightweight raster viewer. Like the flyfish
+   host, it must fully cover any dormant MLightCAD DOM from a prior drawing. */
+.cad-host.is-raster > *:not(.raster-host) { display: none !important; }
+.cad-host .raster-host { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; background: #fff; }
+.cad-host .raster-host canvas { cursor: grab !important; }
+.cad-host .raster-host canvas:active { cursor: grabbing !important; }

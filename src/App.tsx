@@ -10,6 +10,7 @@ import ThemeToggle from './components/ThemeToggle'
 import { useAuth } from './auth'
 import {
   createProject,
+  deleteProject,
   deriveProjectTitle,
   errorToMessage,
   getLocalProject,
@@ -20,6 +21,7 @@ import {
   withBase
 } from './api'
 import type { Project } from './types'
+import { inspectDrawingFile } from './drawingFiles'
 
 type RouteInfo = ReturnType<typeof getPathRole>
 
@@ -120,18 +122,23 @@ export default function App() {
   const [upload, setUpload] = useState<UploadUiState | null>(null)
   const [error, setError] = useState<string | null>(null)
 
+  const [emptyBusy, setEmptyBusy] = useState(false)
+
   const startFromFile = async (file: File) => {
     setError(null)
     setUpload({ fileName: file.name, percent: 0, phase: 'creating' })
     let created: Awaited<ReturnType<typeof createProject>> | null = null
     try {
+      // 先在本机检查格式 / PDF 页数 / 图片能否解码；失败就不创建项目，避免留下空壳。
+      const info = await inspectDrawingFile(file)
       created = await createProject(deriveProjectTitle(file.name))
       setUpload({ fileName: file.name, percent: 0, phase: 'uploading' })
       const response = await uploadDrawing(
         created.project.id,
         created.editToken,
         file,
-        (percent) => setUpload({ fileName: file.name, percent, phase: 'uploading' })
+        (percent) => setUpload({ fileName: file.name, percent, phase: 'uploading' }),
+        { pages: info.pages }
       )
       rememberLocalProject({
         id: created.project.id,
@@ -143,6 +150,27 @@ export default function App() {
     } catch (caught) {
       setUpload(null)
       setError(errorToMessage(caught, '没有成功建立项目，请稍后再试'))
+      // 上传被服务端拒绝（例如内容与扩展名不符）时，别把这个空项目留在项目列表里。
+      if (created) await deleteProject(created.project.id, created.editToken).catch(() => {})
+    }
+  }
+
+  const startEmptyBoard = async () => {
+    if (emptyBusy) return
+    setError(null)
+    setEmptyBusy(true)
+    try {
+      const created = await createProject('未命名画板')
+      rememberLocalProject({
+        id: created.project.id,
+        editToken: created.editToken,
+        title: created.project.title,
+        createdAt: created.project.createdAt
+      })
+      window.location.assign(withBase(`/p/${created.project.id}`))
+    } catch (caught) {
+      setEmptyBusy(false)
+      setError(errorToMessage(caught, '没有成功建立画板，请稍后再试'))
     }
   }
 
@@ -150,8 +178,10 @@ export default function App() {
     return (
       <HomePage
         upload={upload}
+        emptyBusy={emptyBusy}
         error={error}
         onStart={(file) => void startFromFile(file)}
+        onCreateEmpty={() => void startEmptyBoard()}
         onOpenRecord={(record) => window.location.assign(withBase(`/p/${record.id}`))}
       />
     )

@@ -142,10 +142,13 @@ export function uploadDrawing(
   id: string,
   key: string,
   file: File,
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  options?: { pages?: number }
 ): Promise<{ project: Project; drawing: Project['drawings'][number] }> {
+  // PDF 多页：服务端按 pages 把同一份 PDF asset 拆成多张 Drawing（每页一张）。
+  const pageQuery = options?.pages && options.pages > 1 ? `&pages=${Math.floor(options.pages)}` : ''
   return uploadWithProgress<{ project: Project; drawing: Project['drawings'][number] }>(
-    `${API_BASE}/projects/${encodeURIComponent(id)}/drawings?${authQuery(key)}`,
+    `${API_BASE}/projects/${encodeURIComponent(id)}/drawings?${authQuery(key)}${pageQuery}`,
     file,
     onProgress
   )

@@ -8,9 +8,11 @@ import { describe, test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import crypto from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createApp, migrateProjectData } from '../server/index.mjs'
 
 const PROJECT_ID_RE = /^p_[a-f0-9]{10}$/
@@ -24,6 +26,11 @@ const PNG_1PX = Buffer.from(
 const DXF_BYTES = Buffer.from('0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n0\nENDSEC\n0\nEOF\n', 'utf8')
 const DWG_BYTES = Buffer.concat([Buffer.from('AC1032', 'ascii'), Buffer.from(Array.from({ length: 96 }, (_, i) => (i * 5 + 3) % 256))])
 const VIDEO_BYTES = Buffer.from(Array.from({ length: 300 }, (_, i) => (i * 13 + 7) % 256))
+const JPEG_BYTES = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]), Buffer.from('JFIF\0', 'ascii'), Buffer.alloc(48, 7), Buffer.from([0xff, 0xd9])])
+const WEBP_BYTES = Buffer.concat([Buffer.from('RIFF'), Buffer.from([0x24, 0, 0, 0]), Buffer.from('WEBPVP8 '), Buffer.alloc(32, 9)])
+const FIXTURE_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures')
+const PDF_1PAGE = readFileSync(path.join(FIXTURE_DIR, 'plan-1page.pdf'))
+const PDF_2PAGES = readFileSync(path.join(FIXTURE_DIR, 'plan-2pages.pdf'))
 
 let tmpDir
 let dataDir
@@ -114,8 +121,9 @@ async function uploadAsset(id, kind, filename, bytes, { token, header, field = '
   return readJson(res)
 }
 
-async function uploadDrawing(id, filename, bytes, { token, header, field = 'file', type = 'application/octet-stream' } = {}) {
+async function uploadDrawing(id, filename, bytes, { token, header, field = 'file', type = 'application/octet-stream', pages } = {}) {
   const params = token !== undefined ? { k: token } : {}
+  if (pages !== undefined) params.pages = pages
   const form = new FormData()
   if (bytes !== null) form.append(field, new Blob([bytes], { type }), filename)
   const res = await fetch(apiUrl(`/api/projects/${id}/drawings`, params), {
@@ -906,9 +914,14 @@ describe('图说 CAD 白板后端 API', { concurrency: false }, () => {
     const original = r.json.drawing
     const originalPath = `/api/projects/${board.id}/assets/${original.assetId}`
 
-    for (const [name, bytes] of [['说明.txt', Buffer.from('hello')], ['方案.pdf', Buffer.from('%PDF-1.4')], ['noextension', Buffer.from('x')]]) {
+    for (const [name, bytes] of [
+      ['说明.txt', Buffer.from('hello')],
+      ['假图纸.pdf', Buffer.from('this is not a pdf')],
+      ['假图片.png', Buffer.from('<html>not an image</html>')],
+      ['noextension', Buffer.from('x')]
+    ]) {
       r = await uploadDrawing(board.id, name, bytes, { token: board.edit })
-      assertJsonError(r, 400, /仅支持 .dwg 或 .dxf/)
+      assertJsonError(r, 400, /图纸格式不支持|与扩展名不符/)
     }
     r = await uploadDrawing(board.id, null, null, { token: board.edit })
     assertJsonError(r, 400, /未找到上传文件/)
@@ -945,6 +958,118 @@ describe('图说 CAD 白板后端 API', { concurrency: false }, () => {
     res = await fetch(apiUrl(originalPath, { k: board.share }))
     assert.equal(res.status, 200)
     assert.deepEqual(Buffer.from(await res.arrayBuffer()), DXF_BYTES)
+  })
+
+  test('PDF / 图片可作为图纸：mime/ext、魔数校验、多页 PDF 共享 asset、删除时按引用清理', async () => {
+    const board = await createBoard({ title: 'PDF 与图片' })
+    assert.deepEqual(board.project.drawings, [], '新建空白画板：没有图纸也能创建')
+
+    // 空画板添加第一张图纸：PNG
+    let r = await uploadDrawing(board.id, '现场照片.PNG', PNG_1PX, { token: board.edit })
+    assert.equal(r.res.status, 201, r.text)
+    assert.equal(r.json.drawing.ext, 'png')
+    assert.equal(r.json.drawing.name, '现场照片.PNG')
+    assert.equal('page' in r.json.drawing, false)
+    let project = r.json.project
+    const pngAsset = project.assets.find((asset) => asset.id === r.json.drawing.assetId)
+    assert.equal(pngAsset.kind, 'drawing')
+    assert.equal(pngAsset.mime, 'image/png')
+    assert.equal(project.assets.length, 1)
+
+    // JPG / WEBP 也按图片接收
+    r = await uploadDrawing(board.id, '照片.jpg', JPEG_BYTES, { token: board.edit })
+    assert.equal(r.res.status, 201, r.text)
+    assert.equal(r.json.drawing.ext, 'jpg')
+    assert.equal(r.json.project.assets.find((asset) => asset.id === r.json.drawing.assetId).mime, 'image/jpeg')
+    r = await uploadDrawing(board.id, '照片.webp', WEBP_BYTES, { token: board.edit })
+    assert.equal(r.res.status, 201, r.text)
+    assert.equal(r.json.project.assets.find((asset) => asset.id === r.json.drawing.assetId).mime, 'image/webp')
+
+    // 单页 PDF
+    r = await uploadDrawing(board.id, '一层平面.pdf', PDF_1PAGE, { token: board.edit, type: 'application/pdf' })
+    assert.equal(r.res.status, 201, r.text)
+    const onePage = r.json.drawing
+    assert.equal(onePage.ext, 'pdf')
+    assert.equal(onePage.name, '一层平面.pdf')
+    assert.equal(onePage.size, PDF_1PAGE.length)
+    assert.equal('page' in onePage, false)
+    const oneAsset = r.json.project.assets.find((asset) => asset.id === onePage.assetId)
+    assert.equal(oneAsset.kind, 'drawing')
+    assert.equal(oneAsset.mime, 'application/pdf')
+    project = r.json.project
+    assert.equal(project.drawings.length, 4)
+    let res = await fetch(apiUrl(`/api/projects/${board.id}/assets/${oneAsset.id}`, { k: board.edit }))
+    assert.equal(res.status, 200)
+    assert.equal(res.headers.get('content-type'), 'application/pdf')
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff')
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()), PDF_1PAGE)
+
+    // 两页 PDF：同一份 asset，生成两张 Drawing，各带 page
+    const beforeTwo = project.drawings.length
+    r = await uploadDrawing(board.id, '两层平面.pdf', PDF_2PAGES, { token: board.edit, type: 'application/pdf', pages: 2 })
+    assert.equal(r.res.status, 201, r.text)
+    project = r.json.project
+    assert.equal(project.drawings.length, beforeTwo + 2)
+    const added = project.drawings.slice(beforeTwo)
+    assert.equal(added.length, 2)
+    assert.notEqual(added[0].id, added[1].id)
+    assert.equal(added[0].assetId, added[1].assetId)
+    assert.deepEqual(added.map((drawing) => drawing.page), [1, 2])
+    assert.match(added[0].name, /第 1\/2 页/)
+    assert.match(added[1].name, /第 2\/2 页/)
+    assert.equal(r.json.drawing.id, added[0].id, '响应 drawing 指向第 1 页（兼容旧前端）')
+    assert.equal(project.assets.filter((asset) => asset.id === added[0].assetId).length, 1)
+    const twoAsset = project.assets.find((asset) => asset.id === added[0].assetId)
+    assert.equal(twoAsset.mime, 'application/pdf')
+    assert.equal(twoAsset.size, PDF_2PAGES.length)
+    assert.equal(project.drawings.filter((drawing) => drawing.assetId === twoAsset.id).length, 2)
+
+    // 多页共享 asset：删除其中一页，asset 仍在、另一页仍可读
+    r = await deleteDrawing(board.id, board.edit, added[0].id)
+    assert.equal(r.res.status, 200, r.text)
+    project = r.json.project
+    assert.equal(project.drawings.length, beforeTwo + 1)
+    assert.ok(project.assets.some((asset) => asset.id === twoAsset.id), '还有一页引用时不删除 PDF 文件')
+    res = await fetch(apiUrl(`/api/projects/${board.id}/assets/${twoAsset.id}`, { k: board.share }))
+    assert.equal(res.status, 200)
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()), PDF_2PAGES)
+    r = await deleteDrawing(board.id, board.edit, added[1].id)
+    assert.equal(r.res.status, 200, r.text)
+    assert.equal(r.json.project.assets.some((asset) => asset.id === twoAsset.id), false, '最后一页删除后清理 asset')
+    const stored = await storedProject(dataDir, board.id)
+    assert.equal(stored.assets.some((asset) => asset.id === twoAsset.id), false)
+    assert.deepEqual(await tmpEntries(dataDir), [])
+
+    // 非法：PDF 内容不符 / 图片内容不符 / pages 非法 / 非 PDF 多页 — 全部拒绝且不残留
+    const beforeInvalid = await storedProject(dataDir, board.id)
+    r = await uploadDrawing(board.id, '假.pdf', Buffer.from('<html><script>alert(1)</script></html>'), { token: board.edit })
+    assertJsonError(r, 400, /PDF 文件内容与扩展名不符/)
+    r = await uploadDrawing(board.id, '假.png', Buffer.from('GIF89a-not-a-png'), { token: board.edit })
+    assertJsonError(r, 400, /图片文件内容与扩展名不符/)
+    r = await uploadDrawing(board.id, '假.jpg', Buffer.from([0xff, 0xd8, 0x00]), { token: board.edit })
+    assertJsonError(r, 400, /图片文件内容与扩展名不符/)
+    for (const pages of ['0', 'abc', '1.5', '41', '-1']) {
+      r = await uploadDrawing(board.id, '两层平面.pdf', PDF_2PAGES, { token: board.edit, pages })
+      assertJsonError(r, 400, /pages 参数/)
+    }
+    r = await uploadDrawing(board.id, '照片.png', PNG_1PX, { token: board.edit, pages: 2 })
+    assertJsonError(r, 400, /只有 PDF/)
+    const afterInvalid = await storedProject(dataDir, board.id)
+    assert.equal(afterInvalid.drawings.length, beforeInvalid.drawings.length)
+    assert.equal(afterInvalid.assets.length, beforeInvalid.assets.length)
+    assert.deepEqual(await tmpEntries(dataDir), [])
+
+    // 空画板也可后来添加第一张图纸（这里用单页 PDF）
+    const fresh = await createBoard({ title: '未命名画板' })
+    assert.equal(fresh.project.title, '未命名画板')
+    assert.deepEqual(fresh.project.drawings, [])
+    r = await getBoard(fresh.id, fresh.edit)
+    assert.equal(r.res.status, 200)
+    assert.equal(r.json.project.drawings.length, 0)
+    r = await uploadDrawing(fresh.id, '第一张.pdf', PDF_1PAGE, { token: fresh.edit })
+    assert.equal(r.res.status, 201, r.text)
+    assert.equal(r.json.project.drawings.length, 1)
+    assert.equal(r.json.project.drawings[0].ext, 'pdf')
   })
 
   /* ---------------------------------- 7. 大小限制 ---------------------------------- */

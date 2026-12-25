@@ -33,7 +33,7 @@ const JSON_LIMIT = '10mb', DEFAULT_MAX_UPLOAD_MB = 300
 const TYPES_BY_KIND = {
   image: { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif' },
   video: { mp4: 'video/mp4', webm: 'video/webm', m4v: 'video/x-m4v', mov: 'video/quicktime' },
-  drawing: { dwg: 'image/vnd.dwg', dxf: 'image/vnd.dxf' }
+  drawing: { dwg: 'image/vnd.dwg', dxf: 'image/vnd.dxf', pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif' }
 }
 
 class HttpError extends Error {
@@ -355,6 +355,37 @@ function fileExt(originalname) {
   const base = String(originalname ?? '').replace(/\\/g, '/').split('/').pop() ?? ''
   const dot = base.lastIndexOf('.')
   return dot > 0 && dot < base.length - 1 ? base.slice(dot + 1).toLowerCase() : ''
+}
+
+/**
+ * 上传图纸的魔数校验：PDF / 图片必须与扩展名一致（DWG / DXF 保留原有解析器校验，
+ * 不在上传前做严格魔数判断，避免误伤旧格式）。返回失败时抛中文 400。
+ */
+async function verifyDrawingMagic(ext, filePath) {
+  if (ext === 'dwg' || ext === 'dxf') return
+  const handle = await fsp.open(filePath, 'r')
+  let head
+  try {
+    const buffer = Buffer.alloc(1024)
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
+    head = buffer.subarray(0, bytesRead)
+  } finally {
+    await handle.close()
+  }
+  const text = head.toString('latin1')
+  let ok = false
+  // PDF 规范允许 %PDF- 出现在文件头前 1024 字节内（有些导出器会带 BOM / 前导空白）。
+  if (ext === 'pdf') ok = text.includes('%PDF-')
+  else if (ext === 'png') ok = head.length >= 8 && head.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+  else if (ext === 'jpg' || ext === 'jpeg') ok = head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff
+  else if (ext === 'gif') ok = text.startsWith('GIF87a') || text.startsWith('GIF89a')
+  else if (ext === 'webp') ok = head.length >= 12 && text.slice(0, 4) === 'RIFF' && text.slice(8, 12) === 'WEBP'
+  else if (ext === 'avif') ok = head.length >= 12 && text.slice(4, 8) === 'ftyp' && (head.includes('avif') || head.includes('avis'))
+  if (!ok) {
+    fail(400, ext === 'pdf'
+      ? 'PDF 文件内容与扩展名不符或已损坏，请重新导出后再上传。'
+      : '图片文件内容与扩展名不符或已损坏，请重新导出后再上传。')
+  }
 }
 
 /** 仅用于展示的原始文件名：去掉路径与控制字符，永不用于磁盘路径。 */
@@ -1794,10 +1825,24 @@ export function createApp(options = {}) {
       if (!file.size) throw new HttpError(400, '上传文件内容为空')
       const ext = fileExt(file.originalname)
       const mime = TYPES_BY_KIND.drawing[ext]
-      if (!mime) throw new HttpError(400, '图纸格式不支持，仅支持 .dwg 或 .dxf 文件')
+      if (!mime) throw new HttpError(400, '图纸格式不支持，仅支持 DWG、DXF、PDF 或图片（PNG、JPG、WEBP、GIF、AVIF）')
+      // PDF 多页：客户端用 pdf.js 读出页数后通过 ?pages=N 传入；服务端只信任
+      // 「1..DRAWINGS_MAX 的整数」这一范围（页数是否真实由 pdf.js 在打开时报错）。
+      let pages = 1
+      if (req.query.pages !== undefined) {
+        if (typeof req.query.pages !== 'string' || !/^\d{1,2}$/.test(req.query.pages)) throw new HttpError(400, `pages 参数必须是 1–${DRAWINGS_MAX} 的整数`)
+        pages = Number(req.query.pages)
+        if (!Number.isInteger(pages) || pages < 1 || pages > DRAWINGS_MAX) throw new HttpError(400, `pages 参数必须是 1–${DRAWINGS_MAX} 的整数`)
+      }
+      if (pages > 1 && ext !== 'pdf') throw new HttpError(400, '只有 PDF 可以按页拆分成多张图纸')
+      await verifyDrawingMagic(ext, file.path)
       const name = displayName(file.originalname, ext)
       const { project, result: drawing } = await mutateProject(req.params.id, async (fresh) => {
-        if (fresh.drawings.length >= DRAWINGS_MAX) fail(400, `一个项目最多 ${DRAWINGS_MAX} 张图纸`)
+        if (fresh.drawings.length + pages > DRAWINGS_MAX) {
+          fail(400, pages > 1
+            ? `这个项目最多 ${DRAWINGS_MAX} 张图纸；这份 PDF 有 ${pages} 页，当前只剩 ${Math.max(0, DRAWINGS_MAX - fresh.drawings.length)} 张的位置。`
+            : `一个项目最多 ${DRAWINGS_MAX} 张图纸`)
+        }
         let assetId = ''
         do { assetId = `a_${crypto.randomBytes(8).toString('hex')}` } while (fresh.assets.some((entry) => entry.id === assetId))
         const stored = `${crypto.randomUUID()}.${ext}`
@@ -1806,12 +1851,20 @@ export function createApp(options = {}) {
         const nowIso = new Date().toISOString()
         const asset = { id: assetId, kind: 'drawing', name, mime, size: file.size, ext, createdAt: nowIso, file: stored }
         fresh.assets.push(asset)
-        const drawing = {
-          id: newDrawingId(new Set(fresh.drawings.map((entry) => entry.id))),
-          assetId, name, ext, size: file.size, uploadedAt: nowIso, view: null
+        const usedIds = new Set(fresh.drawings.map((entry) => entry.id))
+        let first = null
+        for (let page = 1; page <= pages; page += 1) {
+          const id = newDrawingId(usedIds)
+          usedIds.add(id)
+          const entry = {
+            id, assetId, name: pages > 1 ? `${name} · 第 ${page}/${pages} 页` : name,
+            ext, size: file.size, uploadedAt: nowIso, view: null
+          }
+          if (pages > 1) entry.page = page
+          fresh.drawings.push(entry)
+          if (!first) first = entry
         }
-        fresh.drawings.push(drawing)
-        return drawing
+        return first
       })
       res.status(201).json({ project: publicProject(project, 'edit'), drawing })
     } catch (err) {
@@ -1853,7 +1906,8 @@ export function createApp(options = {}) {
       const [drawing] = fresh.drawings.splice(index, 1)
       fresh.items = fresh.items.filter((item) => item.drawingId !== drawingId)
       const asset = fresh.assets.find((entry) => entry.id === drawing.assetId)
-      if (asset) {
+      // 多页 PDF 的多张 Drawing 共享同一份 asset：只有没有任何图纸再引用它时才删除文件。
+      if (asset && !fresh.drawings.some((entry) => entry.assetId === asset.id)) {
         obsoletePath = assetDiskPath(fresh.id, asset)
         fresh.assets = fresh.assets.filter((entry) => entry.id !== asset.id)
       }
