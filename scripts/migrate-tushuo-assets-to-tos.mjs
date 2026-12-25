@@ -293,14 +293,27 @@ async function main() {
       }
     }
 
-    // 已迁移过（storage === 'tos'）但本地还留着的文件：--delete-local 时顺便清理。
+    // 已迁移过（storage === 'tos'）但本地还留着的文件：--delete-local 时先确认远端对象
+    // 存在且大小（--verify 时还有 sha256）一致，再清理本地，避免误删唯一副本。
     if (args.apply && args.deleteLocal) {
       for (const asset of assets) {
         if (!asset || asset.storage !== 'tos' || typeof asset.file !== 'string') continue
         const localFile = path.join(dir, 'assets', asset.file)
-        if (fs.existsSync(localFile)) {
+        if (!fs.existsSync(localFile)) continue
+        try {
+          const key = asset.objectKey || assetObjectKey(projectId, asset.file)
+          const remote = await withRetry(`head ${key}`, args.retries, () => tos.head(key))
+          if (!remote) throw new Error('远端对象不存在')
+          const localStat = await fsp.stat(localFile)
+          if (remote.size !== localStat.size) throw new Error(`远端大小不一致（remote=${remote.size} local=${localStat.size}）`)
+          if (args.verify) {
+            const [remoteSha, localSha] = await Promise.all([sha256Remote(tos, key), sha256File(localFile)])
+            if (remoteSha !== localSha) throw new Error('远端 / 本地 sha256 不一致')
+          }
           await fsp.rm(localFile, { force: true })
           manifest.totals.deletedLocal += 1
+        } catch (error) {
+          console.warn(`[migrate] 保留本地文件（不删除）${projectId}/${asset.file}：${error?.message || error}`)
         }
       }
     }
