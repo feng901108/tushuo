@@ -69,7 +69,10 @@
 - **图片**：作为 `Drawing` 存储（`asset.kind=drawing`，不是普通批注图片素材）。沿用的格式：PNG、JPG/JPEG、WEBP、GIF、AVIF；世界坐标 = 图片自然像素（y 向上），EXIF 方向按 `createImageBitmap(..., { imageOrientation: 'from-image' })` 处理；GIF 只显示第一帧。PDF 世界坐标 = PDF point（旋转后的页面尺寸）。
 - **查看 / 缩放 / 批注 / 打印 / 分享**：新增 `src/cad/rasterEngine.ts`，用一块 `<canvas>` 实现 `AcTrView2d` 被白板用到的那部分接口（`canvas / width / height / internalCamera.zoom / center / worldToScreen / screenToWorld / flyTo / zoomTo / getDrawingExtents / events.viewChanged / events.renderFrame / captureWorldBox` 等），所以 `BoardOverlay`、`RegionDrawLayer`、`PrintSelection`、`installWheelZoom`、上次视图自动保存、框选打印、公开只读分享都原样复用。支持滚轮（指针为中心）、左键拖动平移、双指捏合、适应全图、编辑时自动保存视图。**PDF 放大后**会用 pdf.js 以更高倍率重新渲染当前页（长边上限 6000px），框选打印时也会按打印长边重新渲染，不是 CSS 拉伸；图片则在原始像素内缩放。
 - **DWG / DXF 不回归**：`isRasterDrawingExt(drawing.ext)` 先分流 PDF / 图片；其余仍走原来的 MLightCAD（≤4MB 且名称不含「矢量版」）或 flyfish（「矢量版」或 >4MB），阈值没有改，DWG/DXF 也不会被转成 PNG。
-- **数据存储位置（明确回答用户的第三个问题）**：图说的上传文件**全部是本地磁盘，不是对象存储**。容器 `tushuo-app` 的 `/data` 绑定到宿主机 `/opt/tushuo/data`（`-v /opt/tushuo/data:/data`，约 31MB）。每个项目：`data/projects/<projectId>/project.json`（项目、图纸、批注、视图、分享、编辑令牌）和 `data/projects/<projectId>/assets/<uuid>.<ext>`（图纸原件：DWG/DXF/PDF/图片，以及批注用的图片/视频）；`multer` 先写 `data/tmp/` 再 rename 到 `assets/`。账号在 `data/accounts.json`（0600）。`data/` 被 `.gitignore` 忽略、随备份归档；本轮**没有**迁移到对象存储，也没有改存储方案。详见 [`docs/公网访问.md`](./docs/公网访问.md) 的「存储位置」一节。
+- **数据存储位置（2026-12-25 10:01 新要求后的最终形态）**：上传的素材（图纸原件 + 批注图片 / 视频）已改为存入**火山引擎 TOS 对象存储**，不再写 `data/projects/<id>/assets/`。对象 key 固定分层：**`tushuo/projects/<projectId>/assets/<uuid>.<ext>`**（根前缀固定 `tushuo/`，与平台其它项目的 `shared/` 等前缀隔离）。本地 `/opt/tushuo/data` 只保留 `projects/<id>/project.json`、`accounts.json` 与 `tmp/` 上传暂存（以及迁移完成前遗留的本地 assets）。`project.json` 的 asset 记录增加 `storage:'tos'` + `objectKey`。
+- **读取仍走原有鉴权**：`/api/projects/:id/assets/:assetId`（编辑 / 只读分享）与 `/api/public/shares/:token/assets/:assetId`（公开只读分享）先鉴权，再由服务端从 TOS 取字节并代理返回；支持 GET / HEAD / Range（206 / 416）、`Content-Disposition: inline`，页面里**不出现裸对象 URL**，即使桶可公开读也不依赖它授权。`TOS_PUBLIC_HOST` 未使用（仅保留平台同名配置兼容）。
+- **TOS 配置 / env**：复用平台现有变量 `TOS_BUCKET`、`TOS_REGION`、`TOS_ENDPOINT`、`TOS_INTRANET_ENDPOINT`、`TOS_ACCESS_KEY_ID`、`TOS_SECRET_ACCESS_KEY`、`TOS_PUBLIC_HOST`；也支持 `TUSHUO_TOS_*` 同名别名单独覆盖（如 `TUSHUO_TOS_BUCKET`）。缺 bucket / region / accessKeyId / secretAccessKey 时**回退本地 `data/projects/<id>/assets/`**（仅本地开发 / E2E 使用；生产必须配置 TOS，否则新素材会写本地）。服务端优先走 `TOS_INTRANET_ENDPOINT`（与平台同机内网；没有内网域名时用 `TOS_ENDPOINT`，再否则按 region 推导 `tos-<region>.volces.com`）。**密钥只在运行时从 env 读，绝不写进仓库 / 日志。**
+- **删除 / 失败 / 迁移**：删除图纸（按 asset 引用计数，多页 PDF 最后一页才删）与删除项目会尽力删 TOS 对象（404 幂等，失败记日志不影响本地删除）。上传：multer 仍写 `data/tmp/` → 校验 → `putObjectFromFile` → 成功后清 tmp；TOS 上传失败返回 502 且不留对象 / 记录 / tmp；写 `project.json` 失败会回滚刚上传的对象。既有本地素材用 [`scripts/migrate-tushuo-assets-to-tos.mjs`](./scripts/migrate-tushuo-assets-to-tos.mjs) 一次性迁移：默认 dry-run（只列清单），`--apply --verify` 上传 + HEAD/sha256 校验 + 原子更新 `project.json`（自动留 `project.json.before-tos.bak`），`--delete-local` 可选；支持 `--manifest`、`--retries`、`--project`、`--force`。迁移脚本本次**未对生产执行**，由 lead 部署时运行；回滚 = 恢复 `project.json.before-tos.bak` + 切回上一版 server/dist（TOS 对象可保留）。详见 [`docs/公网访问.md`](./docs/公网访问.md) 的「2026-12-25 TOS」段。
 
 ## 本地启动 / 开发
 
@@ -96,13 +99,17 @@ pnpm dev
 |---|---|---|
 | `PORT` | `8790` | 服务端口 |
 | `HOST` | `127.0.0.1` | 监听地址。局域网试用可设 `0.0.0.0`；公网请放在 HTTPS 反向代理后 |
-| `DATA_DIR` | `./data` | 项目 JSON 与素材的持久化目录；备份它即可备份全部项目 |
+| `DATA_DIR` | `./data` | 项目 JSON、`accounts.json`、上传临时目录 `tmp/`；**不再保存最终素材**（在 TOS；未配置 TOS 的本地模式才回退 `assets/`） |
 | `DIST_DIR` | `./dist` | 前端构建产物目录 |
 | `MAX_UPLOAD_MB` | `300` | 单文件上传上限（图纸 / 图片 / 视频都按此限制） |
 | `VITE_CAD_DATA_BASE_URL` | jsDelivr 上 `mlightcad/cad-data@main` | MLightCAD 的字体 / 资源 baseUrl，构建时生效；国内 / 离线部署请换成有授权的自托管镜像 |
 | `VITE_DEMO_SHARE_PATH` | 页面示例链接，可选 | 首页示例链接路径；可用新公开分享 `/s/sh_…` 或项目入口 `/p/…?k=…`（账号模式仍需登录）；不想要示例可留空后重新 `pnpm build` |
 | `CHROME_PATH` | 自动查找 | 仅 E2E 测试用 Chrome 可执行文件路径 |
 | `PLATFORM_SSO_EXCHANGE_URL` | 未配置（关闭） | 服务端专用：聚光账户中心一次性 SSO 兑换地址（如 `https://id.spotlightculture.com/api/account/sso/exchange`）；不写进前端 `.env`。见 [`docs/公网访问.md`](./docs/公网访问.md) 的 SSO 段 |
+| `TOS_BUCKET` / `TOS_REGION` / `TOS_ACCESS_KEY_ID` / `TOS_SECRET_ACCESS_KEY` | 未配置（本地回退） | **生产必须配置**：启用 TOS 素材存储（与平台同名 env）。缺任意一项会回退本地 `assets/`（仅开发 / 测试）。密钥不要进仓库 / 日志 |
+| `TOS_ENDPOINT` / `TOS_INTRANET_ENDPOINT` | 留空按 region | 可选：TOS endpoint（可带/不带协议）；服务端优先用 `TOS_INTRANET_ENDPOINT`（同机内网），否则 `TOS_ENDPOINT`，再否则 `tos-<region>.volces.com` |
+| `TOS_PUBLIC_HOST` | 留空 | 可选；平台同名配置，本服务读取但不使用（素材只经鉴权 API 代理，不拼公开 URL） |
+| `TUSHUO_TOS_*` | — | 可选：图说自己的同名别名（`TUSHUO_TOS_BUCKET` / `TUSHUO_TOS_REGION` / `TUSHUO_TOS_ENDPOINT` / `TUSHUO_TOS_INTRANET_ENDPOINT` / `TUSHUO_TOS_ACCESS_KEY_ID` / `TUSHUO_TOS_SECRET_ACCESS_KEY` / `TUSHUO_TOS_PUBLIC_HOST`），优先于平台同名变量；`TUSHUO_TOS_FORCE_PATH_STYLE=1` 仅本地 fake TOS 测试用 |
 
 > `.env` 会被 Vite 读取并在构建时写入前端；改过 `.env` 后要重新 `pnpm build`。
 
@@ -148,7 +155,7 @@ pnpm test:raster-e2e   # 只跑本轮 PDF / 图片 / 空画板 E2E
 - `pnpm test:accounts-e2e`：真实浏览器走通登录页 → 管理员应急登录 → 后台新建客户并分配项目 → 客户用手机号直登看项目 / 加便签 / 切换两张图纸 / 不能进后台 → 飞书 mock OAuth 首次登录成为普通成员 → 管理员设团队成员为管理员 → 管理员添加并删除图纸 → 创建公开只读链接（无密码 / 有密码）→ 外部浏览器验证只读页 → 删除分享链接 → 删除项目并清理客户授权。截图在 `tests/artifacts/auth-*.png`。
 - `pnpm test:e2e`：**通过**（核心 E2E 走未配置登录的开发模式，仍能回归旧的编辑 / 只读令牌流程）。真实浏览器从首页上传 `demo/tea-bar-sample.dxf`，走通滚轮缩放、左键平移、自动保存视图、添加便签 / 图片 / 视频 / 标记、改大小 / 颜色、拖动锚点并验证屏幕位移、刷新恢复、框选打印、批注开关、下载 PDF / PNG、打印 iframe、改项目名、创建公开只读链接、只读桌面页（禁止拖动、可取消打印）、390×844 手机只读页（无横向溢出、编号标记、打开详情）。
 - **石墨工作台双主题回归（2026-12-21）**：`pnpm test:e2e` 当时为 core → accounts → auth-boot → theme → dock → fold 六组，全部 PASS；auth-boot 覆认证状态返回前不得出现登录页；fold 覆盖全部展开/收起、单条开合、刷新与切换图纸持久、手机 / 只读分享。2026-12-25 起 `pnpm test:e2e` 追加 paste-lightbox 与 raster-e2e，共八组。
-- **2026-12-25 增量（分支 `feat/pdf-image-empty-board`，未合并 / 未部署）**：`pnpm test:api` **36 tests / 36 pass / 0 fail**（新增 PDF / 图片魔数、多页拆分与共享 asset、按引用清理、pages 参数校验）；`pnpm build` 通过；`node tests/raster-e2e.mjs` **PASS**（空画板 → 图片 → 缩放 / 平移 / 视图保存 → 便签 → 框选打印 2400px → 刷新恢复 → 2 页 PDF 共享 asset / 切页 / 每页批注隔离 / 打印 → 公开只读分享 → 首页单页 PDF → 损坏 PDF / 图片不建项目 → DXF 旧路径冒烟 → 390×844 手机无溢出）。证据：`tests/artifacts/raster-*.png`。原有的 core / accounts / auth-boot / theme / dock / fold / paste-lightbox E2E 全部重跑通过。
+- **2026-12-25 增量（分支 `feat/pdf-image-empty-board`，未合并 / 未部署）**：`pnpm test:api` **43 tests / 43 pass / 0 fail**（PDF / 图片魔数、多页拆分与共享 asset、按引用清理、pages 参数校验 + `tests/storage.test.mjs` 7 例：假 TOS 上的上传 / 读取 / Range / HEAD / 删除 / 失败回滚 / 多页共享 / 迁移脚本 dry-run → apply → verify → delete-local）；`pnpm build` 通过；`node tests/raster-e2e.mjs` **PASS**（空画板 → 图片 → 缩放 / 平移 / 视图保存 → 便签 → 框选打印 2400px → 刷新恢复 → 2 页 PDF 共享 asset / 切页 / 每页批注隔离 / 打印 → 公开只读分享 → 首页单页 PDF → 损坏 PDF / 图片不建项目 → DXF 旧路径冒烟 → 390×844 手机无溢出）。证据：`tests/artifacts/raster-*.png`。原有的 core / accounts / auth-boot / theme / dock / fold / paste-lightbox E2E 全部重跑通过。TOS 测试用 `tests/fake-tos.mjs` 的本地假 HTTP 服务，**不连任何真实对象存储**。
 - E2E 的本次打印选区：**2400×1435**，含 4 条批注时白像素占比 **80.7%**，关闭批注后 **98.1%**，彩色线条 4 千+ 像素 —— 证明“白底 + 彩线”并验证批注确被合成 / 关闭。
 - 另做过的 DWG 真实冒烟：用上游公开演示 `canteen.dwg`（2.5 MB，AutoCAD 2007/2008/2009 格式）在本应用走通上传 → 白色画布 → 彩色图层 → 添加批注；上游调研另实测了 4 个 DWG（81KB–2.6MB）均可在浏览器打开。**该样例未随项目分发**。
 - 截图证据在 `tests/artifacts/`（由 E2E 自动生成）；示例项目的最终截图在 `demo/`。
@@ -191,6 +198,8 @@ cad-whiteboard/
     api.ts / types.ts       前端 API、数据结构（多图纸 / 分享 / 账号）
   public/wasm/              flyfish 的 DWG worker / LibreDWG WASM（大图专用）
   server/index.mjs           Node + Express API、账号 / 飞书 / 短信 OAuth、公开分享、多图纸、落盘、静态服务
+  server/tos.mjs             火山 TOS 适配：tushuo/ 前缀 key、上传 / HEAD / 流读取 / 删除 / Range 解析
+  scripts/migrate-tushuo-assets-to-tos.mjs  本地 assets → TOS 一次性迁移（默认 dry-run）
   src/auth.tsx              登录态 Context（authEnabled / account / feishuEnabled）
   src/components/AdminPage.tsx  管理员后台：客户开号、分配项目、团队成员角色
   tests/api.test.mjs        API 测试（node:test）
@@ -198,6 +207,8 @@ cad-whiteboard/
   tests/accounts-e2e.mjs    账号、短信、图纸、分享、删除浏览器测试（mock 飞书 + 短信）
   tests/e2e.mjs             浏览器端到端测试
   tests/raster-e2e.mjs      本轮 PDF / 图片 / 空画板 E2E
+  tests/storage.test.mjs    TOS 上传 / 读取 / 删除 / 失败回滚 / 迁移脚本测试
+  tests/fake-tos.mjs        本地假 TOS HTTP 服务（只用于测试）
   tests/fixtures/plan-*.pdf 本轮 E2E 的 1 页 / 2 页 PDF 样例（jspdf 生成）
   demo/                     原创示例图纸、参考图、短视频、示例截图与只读分享信息
   dist/                     根路径构建（当前服务器使用的就是它）
