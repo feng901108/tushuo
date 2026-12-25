@@ -206,6 +206,15 @@ describe('图说 CAD 白板后端 API', { concurrency: false }, () => {
     assert.equal(res.status, 200)
     assert.match(await res.text(), /__tushuoApp/)
 
+    // 构建换 hash 后，旧页面来要旧 JS 时绝不能 SPA 回退成 200 的 index.html。
+    for (const pathname of ['/assets/index-missing.js', '/favicon-missing.ico']) {
+      res = await fetch(apiUrl(pathname))
+      assert.equal(res.status, 404, pathname)
+      assert.doesNotMatch(await res.text(), /tushuo-shell/)
+    }
+    res = await fetch(apiUrl('/'))
+    assert.equal(res.headers.get('cache-control'), 'no-store')
+
     for (const pathname of ['/p/p_0123456789', '/s/p_0123456789?k=whatever']) {
       res = await fetch(apiUrl(pathname))
       assert.equal(res.status, 200, pathname)
