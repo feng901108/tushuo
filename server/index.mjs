@@ -2081,12 +2081,30 @@ export function createApp(options = {}) {
 
   /* ------------------------- 未匹配的 API 与生产静态资源 ------------------------- */
   app.use('/api', (req, res) => res.status(404).json({ message: '接口不存在' }))
-  if (distRoot) app.use(express.static(distRoot, { index: 'index.html', fallthrough: true, dotfiles: 'ignore', maxAge: 0 }))
+  if (distRoot) {
+    app.use(express.static(distRoot, {
+      index: 'index.html',
+      fallthrough: true,
+      dotfiles: 'ignore',
+      maxAge: 0,
+      setHeaders: (res, filePath) => {
+        // 新构建会换 hashed 入口文件。HTML 绝不能被浏览器当成可复用缓存，
+        // 否则会拿着旧 index.html 去请求已经不存在的旧 JS；SPA 回退再返回
+        // HTML(200) 会让模块加载失败、整页空白（2026-12-25 Safari 事故）。
+        if (path.basename(filePath) === 'index.html') res.setHeader('Cache-Control', 'no-store')
+      },
+    }))
+  }
   app.use((req, res, next) => {
     // SPA 回退：/p/:id、/s/:id 等前端路由在构建产物存在时都返回 index.html。
     if (req.method !== 'GET' && req.method !== 'HEAD') return next()
+    // 构建产物 / 图标等带扩展名的静态资源找不到时必须是 404，绝不能回退成
+    // 200 的 index.html（否则浏览器会把 HTML 当 JS 执行，页面白屏）。
+    if (req.path.startsWith('/assets/') || path.extname(req.path)) {
+      return res.status(404).type('text/plain; charset=utf-8').send('Not found')
+    }
     if (distIndex && fs.existsSync(distIndex)) {
-      res.setHeader('Cache-Control', 'no-cache')
+      res.setHeader('Cache-Control', 'no-store')
       return res.sendFile(distIndex, (err) => {
         if (!err) return
         if (res.headersSent) return res.destroy()
