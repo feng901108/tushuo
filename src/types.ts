@@ -53,6 +53,8 @@ export interface Drawing {
   size: number
   uploadedAt: string
   view: ViewBox | null
+  /** PDF 多页拆分后的页码（1-based）。旧数据 / 非多页 PDF / 其他格式没有此字段。 */
+  page?: number
 }
 
 export interface BoardPoint {

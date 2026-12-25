@@ -289,7 +289,7 @@ export function HelpModal({ onClose }: { onClose: () => void }) {
           <span className="help-icon"><ZoomIn size={20} /></span>
           <div>
             <h3>像看地图一样看图</h3>
-            <p><b>滚轮</b>放大缩小；按住空白处<b>拖动</b>；左下角三个按钮是放大、缩小、回到全图。</p>
+            <p><b>滚轮</b>放大缩小；按住空白处<b>拖动</b>；左下角三个按钮是放大、缩小、回到全图。图纸支持 <b>DWG、DXF、PDF、图片</b>（PNG / JPG / WEBP / GIF / AVIF）；也可以先在首页新建空白画板，进来后再添加第一张图纸。</p>
           </div>
         </div>
         <div className="help-item">
@@ -303,7 +303,7 @@ export function HelpModal({ onClose }: { onClose: () => void }) {
           <span className="help-icon"><ScanLine size={20} /></span>
           <div>
             <h3>框选一块，白底彩线打印</h3>
-            <p>点右上角「框选打印」，拖出范围。纸张永远是白底，保留 CAD 图层的颜色，可以只看图，也可以把批注一起印上。</p>
+            <p>点右上角「框选打印」，拖出范围。纸张永远是白底：CAD 图纸保留图层颜色，PDF / 图片按原底图输出；可以只看图，也可以把批注一起印上。</p>
           </div>
         </div>
         <div className="help-item">

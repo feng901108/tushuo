@@ -477,6 +477,24 @@ export function isDrawingFullyVisible(view: AcTrView2d, tolerance = 0.03): boole
   }
 }
 
+/**
+ * Remove a raster (PDF / photo) viewer left in the host and let it clean up its
+ * canvas / listeners. Kept here (instead of importing rasterEngine) so the
+ * raster viewer stays in its own lazy chunk and is not loaded for CAD drawings.
+ */
+export function disposeRasterView(host: HTMLElement): void {
+  const old = host.querySelector<HTMLElement>('.raster-host')
+  if (old) {
+    try { (old as unknown as { __dispose?: () => void }).__dispose?.() } catch { /* ignore */ }
+    old.remove()
+  }
+  host.classList.remove('is-raster')
+  const w = window as Window & { __tuShuoRaster?: { destroy?: () => void } }
+  if (w.__tuShuoRaster) {
+    try { w.__tuShuoRaster.destroy?.() } catch { /* ignore */ }
+  }
+}
+
 /** Convert a browser client point to CAD world coordinates. */
 export function clientPointToWorld(view: AcTrView2d, clientX: number, clientY: number): { x: number; y: number } {
   const rect = view.canvas.getBoundingClientRect()
@@ -510,7 +528,10 @@ export function getViewportRect(view: AcTrView2d): DOMRect {
 
 /** Convert a world rectangle into a canvas capture. Returns a transparent/white PNG data URL. */
 export async function captureWorldBox(box: ViewBox, longSide = 2400): Promise<string> {
-  const flyfish = (window as Window & { __tuShuoFlyfish?: any }).__tuShuoFlyfish
+  const host = window as Window & { __tuShuoRaster?: any; __tuShuoFlyfish?: any }
+  // PDF / 图片底图：直接从底图位图裁剪（PDF 会按打印尺寸重新渲染高清页）。
+  if (host.__tuShuoRaster?.captureWorldBox) return host.__tuShuoRaster.captureWorldBox(box, longSide)
+  const flyfish = host.__tuShuoFlyfish
   if (flyfish?.captureWorldBox) return flyfish.captureWorldBox(box, longSide)
   const viewer: any = await import('@mlightcad/cad-simple-viewer')
   const data: any = await import('@mlightcad/data-model')

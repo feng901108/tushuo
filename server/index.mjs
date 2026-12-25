@@ -13,6 +13,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import express from 'express'
 import multer from 'multer'
+import { assetObjectKey, createTosClient, isTosNotFound, parseByteRange, readTosConfig } from './tos.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(HERE, '..')
@@ -33,7 +34,7 @@ const JSON_LIMIT = '10mb', DEFAULT_MAX_UPLOAD_MB = 300
 const TYPES_BY_KIND = {
   image: { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif' },
   video: { mp4: 'video/mp4', webm: 'video/webm', m4v: 'video/x-m4v', mov: 'video/quicktime' },
-  drawing: { dwg: 'image/vnd.dwg', dxf: 'image/vnd.dxf' }
+  drawing: { dwg: 'image/vnd.dwg', dxf: 'image/vnd.dxf', pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif' }
 }
 
 class HttpError extends Error {
@@ -357,6 +358,45 @@ function fileExt(originalname) {
   return dot > 0 && dot < base.length - 1 ? base.slice(dot + 1).toLowerCase() : ''
 }
 
+/**
+ * 上传图纸的魔数校验：PDF / 图片必须与扩展名一致（DWG / DXF 保留原有解析器校验，
+ * 不在上传前做严格魔数判断，避免误伤旧格式）。返回失败时抛中文 400。
+ */
+async function verifyDrawingMagic(ext, filePath) {
+  if (ext === 'dwg' || ext === 'dxf') return
+  const handle = await fsp.open(filePath, 'r')
+  let head
+  try {
+    const buffer = Buffer.alloc(1024)
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
+    head = buffer.subarray(0, bytesRead)
+  } finally {
+    await handle.close()
+  }
+  const text = head.toString('latin1')
+  let ok = false
+  // PDF 规范允许 %PDF- 出现在文件头前 1024 字节内（有些导出器会带 BOM / 前导空白）。
+  if (ext === 'pdf') ok = text.includes('%PDF-')
+  else if (ext === 'png') ok = head.length >= 8 && head.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+  else if (ext === 'jpg' || ext === 'jpeg') ok = head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff
+  else if (ext === 'gif') ok = text.startsWith('GIF87a') || text.startsWith('GIF89a')
+  else if (ext === 'webp') ok = head.length >= 12 && text.slice(0, 4) === 'RIFF' && text.slice(8, 12) === 'WEBP'
+  else if (ext === 'avif') ok = head.length >= 12 && text.slice(4, 8) === 'ftyp' && (head.includes('avif') || head.includes('avis'))
+  if (!ok) {
+    fail(400, ext === 'pdf'
+      ? 'PDF 文件内容与扩展名不符或已损坏，请重新导出后再上传。'
+      : '图片文件内容与扩展名不符或已损坏，请重新导出后再上传。')
+  }
+}
+
+/** 项目图纸数量超限时的中文提示；未超限返回 ''。 */
+function drawingCapacityMessage(count, pages) {
+  if (count + pages <= DRAWINGS_MAX) return ''
+  return pages > 1
+    ? `这个项目最多 ${DRAWINGS_MAX} 张图纸；这份 PDF 有 ${pages} 页，当前只剩 ${Math.max(0, DRAWINGS_MAX - count)} 张的位置。`
+    : `一个项目最多 ${DRAWINGS_MAX} 张图纸`
+}
+
 /** 仅用于展示的原始文件名：去掉路径与控制字符，永不用于磁盘路径。 */
 function displayName(originalname, ext) {
   let base = String(originalname ?? '').replace(/\\/g, '/').split('/').pop() ?? ''
@@ -558,6 +598,10 @@ export function createApp(options = {}) {
   const requestedBytes = options.maxUploadBytes ?? (Number.isFinite(envMb) && envMb > 0 ? envMb : DEFAULT_MAX_UPLOAD_MB) * 1024 * 1024
   const maxUploadBytes = Number.isFinite(requestedBytes) && requestedBytes > 0 ? Math.floor(requestedBytes) : DEFAULT_MAX_UPLOAD_MB * 1024 * 1024
   const uploadHint = describeBytes(maxUploadBytes)
+  // 对象存储：配置了 TOS 环境变量时，上传的文件进 TOS（项目 JSON / accounts.json / tmp 仍在本地）；
+  // 都没配时回退本地 data/projects/<id>/assets —— 供本地开发 / 测试使用。
+  const tosConfig = options.tosConfig !== undefined ? options.tosConfig : readTosConfig(process.env)
+  const tos = tosConfig ? createTosClient(tosConfig) : null
   // dataDir 固定为绝对真实路径，之后所有落盘路径都从它派生并做包含性校验。
   const dataInput = path.resolve(options.dataDir ?? process.env.DATA_DIR ?? path.join(ROOT, 'data'))
   fs.mkdirSync(dataInput, { recursive: true })
@@ -582,6 +626,9 @@ export function createApp(options = {}) {
     writeAccountsStore(accountsFile, accountsStore)
   }
   const authEnabled = !!(accessConfig || accountsStore)
+  if (authEnabled && !tos) {
+    console.warn('[tushuo] 提示：已启用账号体系但未配置 TOS 环境变量，上传素材将回退本地 assets/。生产环境请配置 TOS_BUCKET / TOS_REGION / TOS_ACCESS_KEY_ID / TOS_SECRET_ACCESS_KEY。')
+  }
   const sessionSecret = accessConfig?.sessionSecret || accountsStore?.sessionSecret || ''
   const sessionDays = Number.isFinite(accessConfig?.sessionDays) && accessConfig.sessionDays > 0
     ? accessConfig.sessionDays
@@ -611,6 +658,70 @@ export function createApp(options = {}) {
     if (!full || !full.startsWith(dir + path.sep)) throw new HttpError(500, '项目素材记录异常，无法读取文件')
     return full
   }
+
+  /** 一个 TOS 素材的 key（必须在 tushuo/projects/<本项目的 id>/assets/ 下）。 */
+  function tosKeyFor(projectId, asset) {
+    const key = typeof asset?.objectKey === 'string' && asset.objectKey
+      ? asset.objectKey
+      : asset?.file ? assetObjectKey(projectId, asset.file) : ''
+    const prefix = `tushuo/projects/${projectId}/assets/`
+    if (!key || !key.startsWith(prefix) || key.includes('..') || key.includes('\\')) {
+      throw new HttpError(500, '项目素材对象记录异常，无法读取文件')
+    }
+    return key
+  }
+
+  /**
+   * 把 multer 临时文件落到最终存储：
+   * - TOS：上传到 tushuo/projects/<id>/assets/<uuid>.<ext>，成功后清理 tmp；
+   * - 未配置 TOS：rename 到 data/projects/<id>/assets/（原有本地行为）。
+   * 返回值只交给调用方：写入 project.json 失败时由 discardStored() 回滚。
+   */
+  async function persistTempFile(projectId, storedName, tempPath, mime) {
+    if (tos) {
+      const objectKey = assetObjectKey(projectId, storedName)
+      try {
+        await tos.uploadFile({ key: objectKey, filePath: tempPath, contentType: mime })
+      } catch (error) {
+        console.error('[tushuo] 上传到 TOS 失败：', error?.message || error)
+        // 超时等情况可能对象其实已写入；尽力清掉，避免没有记录指向的脏对象。
+        try { await tos.remove(objectKey) } catch { /* ignore */ }
+        throw new HttpError(502, '素材上传到对象存储失败，请稍后重试')
+      }
+      // 上传成功后清理本地临时文件；失败时交给外层 catch 清理 tmp。
+      await fsp.rm(tempPath, { force: true }).catch(() => {})
+      return { storage: 'tos', objectKey }
+    }
+    const destination = path.join(assetsDir(projectId), storedName)
+    await fsp.rename(tempPath, destination)
+    return { storage: 'local', destination }
+  }
+
+  /** 刚上传、还没写进 project.json 的素材（写盘失败 / 校验失败时回滚）。 */
+  async function discardStored(projectId, stored) {
+    if (!stored) return
+    if (stored.storage === 'tos') {
+      try { await tos?.remove(stored.objectKey) } catch (error) { console.warn('[tushuo] 回滚 TOS 对象失败：', stored.objectKey, error?.message || error) }
+      return
+    }
+    if (stored.destination) await fsp.rm(stored.destination, { force: true }).catch(() => {})
+  }
+
+  /** 删除一个素材的底层对象（本地文件或 TOS 对象）；尽力而为，不抛。 */
+  async function removeAssetObject(projectId, asset) {
+    if (!asset) return
+    if (asset.storage === 'tos') {
+      if (!tos) return
+      try { await tos.remove(tosKeyFor(projectId, asset)) } catch (error) { console.warn('[tushuo] 删除 TOS 对象失败：', asset.objectKey || asset.file, error?.message || error) }
+      return
+    }
+    try {
+      await fsp.rm(assetDiskPath(projectId, asset), { force: true })
+    } catch (error) {
+      console.warn('[tushuo] 删除本地素材失败：', error?.message || error)
+    }
+  }
+
   async function loadProject(id) {
     let raw
     try {
@@ -824,10 +935,77 @@ export function createApp(options = {}) {
     }
   }
 
+  /** 鉴权通过后，从 TOS 代理对象字节（不暴露裸对象 URL）。支持 GET / HEAD / Range。 */
+  async function sendTosAsset(req, res, projectId, asset) {
+    if (!tos) throw new HttpError(503, '该素材存放在对象存储中，但当前服务未配置 TOS 环境变量')
+    const key = tosKeyFor(projectId, asset)
+    let head
+    try {
+      head = await tos.head(key)
+    } catch (error) {
+      console.error('[tushuo] 读取 TOS 元信息失败：', error?.message || error)
+      throw new HttpError(502, '读取对象存储中的素材失败，请稍后重试')
+    }
+    if (!head) throw new HttpError(404, '素材文件不存在')
+    const size = Number.isFinite(head.size) && head.size > 0 ? head.size : (Number.isFinite(asset.size) ? asset.size : 0)
+    res.setHeader('Content-Type', asset.mime || 'application/octet-stream')
+    res.setHeader('Cache-Control', 'private, max-age=3600')
+    res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(asset.name || asset.id)}`)
+    res.setHeader('Accept-Ranges', 'bytes')
+    if (head.etag) res.setHeader('ETag', /^".*"$/.test(head.etag) ? head.etag : `"${head.etag}"`)
+    if (req.method === 'HEAD') {
+      if (size > 0) res.setHeader('Content-Length', String(size))
+      res.status(200).end()
+      return
+    }
+    const range = parseByteRange(req.headers.range, size)
+    if (range === 'invalid') {
+      res.status(416)
+      res.setHeader('Content-Range', `bytes */${size}`)
+      res.end()
+      return
+    }
+    let response
+    try {
+      response = await tos.openStream(key, range ? `bytes=${range.start}-${range.end}` : undefined)
+    } catch (error) {
+      if (isTosNotFound(error)) throw new HttpError(404, '素材文件不存在')
+      console.error('[tushuo] 读取 TOS 对象失败：', error?.message || error)
+      throw new HttpError(502, '读取对象存储中的素材失败，请稍后重试')
+    }
+    const stream = response?.data?.content
+    if (!stream || typeof stream.pipe !== 'function') throw new HttpError(502, '对象存储返回的素材内容异常')
+    if (range) {
+      res.status(206)
+      res.setHeader('Content-Range', `bytes ${range.start}-${range.end}/${size}`)
+      res.setHeader('Content-Length', String(range.end - range.start + 1))
+    } else {
+      res.status(200)
+      if (size > 0) res.setHeader('Content-Length', String(size))
+    }
+    stream.on('error', (error) => {
+      console.error('[tushuo] TOS 素材流中断：', error?.message || error)
+      res.destroy()
+    })
+    res.on('close', () => { if (!res.writableEnded) { try { stream.destroy?.() } catch { /* ignore */ } } })
+    stream.pipe(res)
+  }
+
   async function sendProjectAsset(req, res, next, project, assetId) {
     if (!ASSET_ID_RE.test(assetId)) throw new HttpError(404, '素材不存在')
     const asset = project.assets.find((entry) => entry.id === assetId)
     if (!asset) throw new HttpError(404, '素材不存在')
+    // storage === 'tos' 的素材从对象存储代理读取（鉴权 / 公开分享 token 已在前面校验）；
+    // 没有 storage 字段的旧数据仍然从本地 assets/ 读，兼容迁移前 / 混合状态。
+    if (asset.storage === 'tos') {
+      try {
+        await sendTosAsset(req, res, project.id, asset)
+      } catch (error) {
+        if (res.headersSent) return res.destroy()
+        next(error instanceof HttpError ? error : new HttpError(502, '读取对象存储中的素材失败，请稍后重试'))
+      }
+      return
+    }
     const absPath = assetDiskPath(project.id, asset)
     const exists = await fsp.stat(absPath).then((st) => st.isFile(), (err) => { if (err.code === 'ENOENT') return false; throw err })
     if (!exists) throw new HttpError(404, '素材文件不存在')
@@ -1674,21 +1852,31 @@ export function createApp(options = {}) {
   /* ------------------------------- 删除项目 ------------------------------- */
   app.delete('/api/projects/:id', loadAccess(true), requireEditRole, asyncHandler(async (req, res) => {
     const id = req.params.id
+    let removedAssets = []
     await withProjectLock(id, async () => {
       const project = await loadProject(id)
       if (!project) throw new HttpError(404, '项目不存在')
+      removedAssets = Array.isArray(project.assets) ? project.assets : []
       await fsp.rm(projectDir(id), { recursive: true, force: true })
     })
-    await withAccountsLock(async () => {
-      let changed = false
-      for (const account of accountsStore.accounts) {
-        if (account.kind !== 'client' || !Array.isArray(account.projectIds) || !account.projectIds.includes(id)) continue
-        account.projectIds = account.projectIds.filter((projectId) => projectId !== id)
-        account.updatedAt = new Date().toISOString()
-        changed = true
+    // 本地项目目录已删；TOS 对象尽力清理（404 幂等），失败不影响删除结果。
+    if (tos) {
+      for (const asset of removedAssets) {
+        if (asset?.storage === 'tos') await removeAssetObject(id, asset)
       }
-      if (changed) saveAccounts()
-    })
+    }
+    if (accountsStore) {
+      await withAccountsLock(async () => {
+        let changed = false
+        for (const account of accountsStore.accounts) {
+          if (account.kind !== 'client' || !Array.isArray(account.projectIds) || !account.projectIds.includes(id)) continue
+          account.projectIds = account.projectIds.filter((projectId) => projectId !== id)
+          account.updatedAt = new Date().toISOString()
+          changed = true
+        }
+        if (changed) saveAccounts()
+      })
+    }
     res.json({ ok: true })
   }))
 
@@ -1752,7 +1940,7 @@ export function createApp(options = {}) {
   /* --------------------------- 上传图片 / 视频素材 --------------------------- */
   app.post('/api/projects/:id/assets', loadAccess(true), uploadSingle, async (req, res, next) => {
     const file = req.file
-    let movedPath = null
+    let stored = null
     try {
       if (!file) throw new HttpError(400, '未找到上传文件，请使用 file 字段上传单个文件')
       const kindRaw = req.query.kind !== undefined ? req.query.kind : (isObject(req.body) ? req.body.kind : undefined)
@@ -1763,20 +1951,20 @@ export function createApp(options = {}) {
       if (!mime) throw new HttpError(400, kindRaw === 'image' ? '图片格式不支持，仅支持 png、jpg、jpeg、webp、gif、avif' : '视频格式不支持，仅支持 mp4、webm、m4v、mov')
       if (!file.size) throw new HttpError(400, '上传文件内容为空')
       const name = displayName(file.originalname, ext)
+      const storedName = `${crypto.randomUUID()}.${ext}`
+      stored = await persistTempFile(req.params.id, storedName, file.path, mime)
       const { result: asset } = await mutateProject(req.params.id, async (project) => {
         let assetId = ''
         do { assetId = `a_${crypto.randomBytes(8).toString('hex')}` } while (project.assets.some((entry) => entry.id === assetId))
-        const stored = `${crypto.randomUUID()}.${ext}`
-        const destination = path.join(assetsDir(project.id), stored)
-        await fsp.rename(file.path, destination); movedPath = destination
-        const saved = { id: assetId, kind: kindRaw, name, mime, size: file.size, ext, createdAt: new Date().toISOString(), file: stored }
+        const saved = { id: assetId, kind: kindRaw, name, mime, size: file.size, ext, createdAt: new Date().toISOString(), file: storedName }
+        if (stored.storage === 'tos') { saved.storage = 'tos'; saved.objectKey = stored.objectKey }
         project.assets.push(saved)
         return saved
       })
       res.status(201).json({ asset: publicAsset(asset) })
     } catch (err) {
+      await discardStored(req.params.id, stored)
       if (file?.path) await fsp.rm(file.path, { force: true }).catch(() => {})
-      if (movedPath) await fsp.rm(movedPath, { force: true }).catch(() => {})
       next(err)
     }
   })
@@ -1788,35 +1976,58 @@ export function createApp(options = {}) {
   }
   app.post('/api/projects/:id/drawings', loadAccess(true), requireEditRole, uploadSingle, async (req, res, next) => {
     const file = req.file
-    let movedPath = null
+    let stored = null
     try {
       if (!file) throw new HttpError(400, '未找到上传文件，请使用 file 字段上传单个图纸文件')
       if (!file.size) throw new HttpError(400, '上传文件内容为空')
       const ext = fileExt(file.originalname)
       const mime = TYPES_BY_KIND.drawing[ext]
-      if (!mime) throw new HttpError(400, '图纸格式不支持，仅支持 .dwg 或 .dxf 文件')
+      if (!mime) throw new HttpError(400, '图纸格式不支持，仅支持 DWG、DXF、PDF 或图片（PNG、JPG、WEBP、GIF、AVIF）')
+      // PDF 多页：客户端用 pdf.js 读出页数后通过 ?pages=N 传入；服务端只信任
+      // 「1..DRAWINGS_MAX 的整数」这一范围（页数是否真实由 pdf.js 在打开时报错）。
+      let pages = 1
+      if (req.query.pages !== undefined) {
+        if (typeof req.query.pages !== 'string' || !/^\d{1,2}$/.test(req.query.pages)) throw new HttpError(400, `pages 参数必须是 1–${DRAWINGS_MAX} 的整数`)
+        pages = Number(req.query.pages)
+        if (!Number.isInteger(pages) || pages < 1 || pages > DRAWINGS_MAX) throw new HttpError(400, `pages 参数必须是 1–${DRAWINGS_MAX} 的整数`)
+      }
+      if (pages > 1 && ext !== 'pdf') throw new HttpError(400, '只有 PDF 可以按页拆分成多张图纸')
+      await verifyDrawingMagic(ext, file.path)
       const name = displayName(file.originalname, ext)
+      // 先按请求开始时读到的项目检查一次，避免明显超限还上传到对象存储；锁内还会再检查。
+      const earlyCapacity = drawingCapacityMessage(req.project.drawings.length, pages)
+      if (earlyCapacity) throw new HttpError(400, earlyCapacity)
+      const storedName = `${crypto.randomUUID()}.${ext}`
+      // 上传（或本地 rename）发生在项目写锁之外，不阻塞同一项目其它人的批注保存。
+      stored = await persistTempFile(req.params.id, storedName, file.path, mime)
       const { project, result: drawing } = await mutateProject(req.params.id, async (fresh) => {
-        if (fresh.drawings.length >= DRAWINGS_MAX) fail(400, `一个项目最多 ${DRAWINGS_MAX} 张图纸`)
+        const capacity = drawingCapacityMessage(fresh.drawings.length, pages)
+        if (capacity) fail(400, capacity)
         let assetId = ''
         do { assetId = `a_${crypto.randomBytes(8).toString('hex')}` } while (fresh.assets.some((entry) => entry.id === assetId))
-        const stored = `${crypto.randomUUID()}.${ext}`
-        const destination = path.join(assetsDir(fresh.id), stored)
-        await fsp.rename(file.path, destination); movedPath = destination
         const nowIso = new Date().toISOString()
-        const asset = { id: assetId, kind: 'drawing', name, mime, size: file.size, ext, createdAt: nowIso, file: stored }
+        const asset = { id: assetId, kind: 'drawing', name, mime, size: file.size, ext, createdAt: nowIso, file: storedName }
+        if (stored.storage === 'tos') { asset.storage = 'tos'; asset.objectKey = stored.objectKey }
         fresh.assets.push(asset)
-        const drawing = {
-          id: newDrawingId(new Set(fresh.drawings.map((entry) => entry.id))),
-          assetId, name, ext, size: file.size, uploadedAt: nowIso, view: null
+        const usedIds = new Set(fresh.drawings.map((entry) => entry.id))
+        let first = null
+        for (let page = 1; page <= pages; page += 1) {
+          const id = newDrawingId(usedIds)
+          usedIds.add(id)
+          const entry = {
+            id, assetId, name: pages > 1 ? `${name} · 第 ${page}/${pages} 页` : name,
+            ext, size: file.size, uploadedAt: nowIso, view: null
+          }
+          if (pages > 1) entry.page = page
+          fresh.drawings.push(entry)
+          if (!first) first = entry
         }
-        fresh.drawings.push(drawing)
-        return drawing
+        return first
       })
       res.status(201).json({ project: publicProject(project, 'edit'), drawing })
     } catch (err) {
+      await discardStored(req.params.id, stored)
       if (file?.path) await fsp.rm(file.path, { force: true }).catch(() => {})
-      if (movedPath) await fsp.rm(movedPath, { force: true }).catch(() => {})
       next(err)
     }
   })
@@ -1846,19 +2057,20 @@ export function createApp(options = {}) {
   app.delete('/api/projects/:id/drawings/:drawingId', loadAccess(true), requireEditRole, asyncHandler(async (req, res) => {
     const { drawingId } = req.params
     if (!DRAWING_ID_RE.test(drawingId)) throw new HttpError(404, '图纸不存在')
-    let obsoletePath = ''
+    let obsoleteAsset = null
     const { project } = await mutateProject(req.params.id, (fresh) => {
       const index = fresh.drawings.findIndex((entry) => entry.id === drawingId)
       if (index < 0) throw new HttpError(404, '图纸不存在')
       const [drawing] = fresh.drawings.splice(index, 1)
       fresh.items = fresh.items.filter((item) => item.drawingId !== drawingId)
       const asset = fresh.assets.find((entry) => entry.id === drawing.assetId)
-      if (asset) {
-        obsoletePath = assetDiskPath(fresh.id, asset)
+      // 多页 PDF 的多张 Drawing 共享同一份 asset：只有没有任何图纸再引用它时才删除文件。
+      if (asset && !fresh.drawings.some((entry) => entry.assetId === asset.id)) {
+        obsoleteAsset = asset
         fresh.assets = fresh.assets.filter((entry) => entry.id !== asset.id)
       }
     })
-    if (obsoletePath) await fsp.rm(obsoletePath, { force: true }).catch(() => {})
+    if (obsoleteAsset) await removeAssetObject(req.params.id, obsoleteAsset)
     res.json({ project: publicProject(project, req.role) })
   }))
 

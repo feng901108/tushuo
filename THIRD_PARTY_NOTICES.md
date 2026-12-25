@@ -21,6 +21,8 @@
 | `react` / `react-dom` | 19.3.1 | MIT | 界面框架；[facebook/react](https://github.com/facebook/react) |
 | `express` / `multer` | 5.3.0 / 2.5.0 | MIT | 本地 Node 服务与上传；[expressjs/express](https://github.com/expressjs/express)、[expressjs/multer](https://github.com/expressjs/multer) |
 | `jspdf` | 4.2.1 | MIT | 浏览器端生成 PDF；[parallax/jsPDF](https://github.com/parallax/jsPDF) |
+| `pdfjs-dist` | 6.5.438 | Apache-2.0 | 上传 PDF 的逐页栅格渲染（客户端，`src/cad/pdfSource.ts`）；[mozilla/pdf.js](https://github.com/mozilla/pdf.js) |
+| `@volcengine/tos-sdk` | 2.9.1 | MIT | 服务端读写火山引擎 TOS 对象存储（`server/tos.mjs`、迁移脚本）；[volcengine/ve-tos-js-sdk](https://github.com/volcengine/ve-tos-js-sdk) |
 | `lucide-react` | 1.94.0 | ISC | 界面图标；[lucide-icons/lucide](https://github.com/lucide-icons/lucide) |
 
 开发期依赖（不进入运行时服务）：Vite（MIT）、`@vitejs/plugin-react`（MIT）、TypeScript（Apache-2.0）、`vite-plugin-static-copy`（MIT）、`concurrently`（MIT）、`playwright-core`（Apache-2.0）。

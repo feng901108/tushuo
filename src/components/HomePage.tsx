@@ -6,11 +6,13 @@ import {
   Check,
   CircleHelp,
   Clock3,
+  FilePlus,
   FileText,
   FolderOpen,
   Image as ImageIcon,
   LayoutGrid,
   Link2,
+  LoaderCircle,
   LogOut,
   Plus,
   Printer,
@@ -33,6 +35,7 @@ import {
 } from '../api'
 import type { LocalProjectRecord, ProjectSummary } from '../api'
 import { useAuth } from '../auth'
+import { DRAWING_ACCEPT, DRAWING_FORMATS_LONG, DRAWING_FORMAT_ERROR, drawingExt, drawingKindByExt } from '../drawingFiles'
 
 export interface UploadUiState {
   fileName: string
@@ -42,8 +45,10 @@ export interface UploadUiState {
 
 interface HomePageProps {
   upload: UploadUiState | null
+  emptyBusy: boolean
   error: string | null
   onStart: (file: File) => void
+  onCreateEmpty: () => void
   onOpenRecord: (record: LocalProjectRecord) => void
 }
 
@@ -113,7 +118,7 @@ function ProjectGrid({ projects, clientMode, canDelete, deletingId, onDelete }: 
   )
 }
 
-export default function HomePage({ upload, error, onStart, onOpenRecord }: HomePageProps) {
+export default function HomePage({ upload, emptyBusy, error, onStart, onCreateEmpty, onOpenRecord }: HomePageProps) {
   const inputRef = useRef<HTMLInputElement | null>(null)
   const { authEnabled, account } = useAuth()
   const accountMode = authEnabled && !!account
@@ -128,7 +133,7 @@ export default function HomePage({ upload, error, onStart, onOpenRecord }: HomeP
   const [serverRound, setServerRound] = useState(0)
   const [signingOut, setSigningOut] = useState(false)
   const [deletingId, setDeletingId] = useState('')
-  const busy = upload !== null
+  const busy = upload !== null || emptyBusy
 
   const visibleError = localError || error
   const demoPath = clientMode ? '' : String(import.meta.env.VITE_DEMO_SHARE_PATH || '').trim()
@@ -159,14 +164,13 @@ export default function HomePage({ upload, error, onStart, onOpenRecord }: HomeP
   }, [accountMode, account?.id, serverRound])
 
   const chooseFile = (file?: File | null) => {
-    if (!file) return
-    const ext = file.name.split('.').pop()?.toLowerCase() ?? ''
-    if (ext !== 'dwg' && ext !== 'dxf') {
-      setLocalError('这里只接收 CAD 图纸：请选择 .dwg 或 .dxf 文件。')
+    if (!file || busy) return
+    if (!drawingKindByExt(drawingExt(file.name))) {
+      setLocalError(DRAWING_FORMAT_ERROR)
       return
     }
     if (file.size > 300 * 1024 * 1024) {
-      setLocalError('文件超过 300 MB 了，请先压缩或在 CAD 里另存一份更小的图纸。')
+      setLocalError('文件超过 300 MB 了，请先压缩或另存一份更小的图纸。')
       return
     }
     setLocalError(null)
@@ -254,33 +258,45 @@ export default function HomePage({ upload, error, onStart, onOpenRecord }: HomeP
                     ? '这里只会出现分配给你的项目；打开图纸后可查看并留下你的批注。'
                     : accountMode
                       ? '进入白板，查看图纸与审阅意见。'
-                      : '上传 DWG / DXF 图纸，把图片、视频和便签贴在位置上，再框选一块白底彩线打印。不用装 CAD，也不用学命令。'}
+                      : '上传 DWG、DXF、PDF 或图片图纸，把图片、视频和便签贴在位置上，再框选一块白底彩线打印。不用装 CAD，也不用学命令；也可以先新建一块空白画板。'}
                 </p>
               </div>
               <div className="index-actions">
                 {!clientMode ? (
-                  <button
-                    type="button"
-                    className="btn primary"
-                    onClick={() => inputRef.current?.click()}
-                    disabled={busy}
-                    data-testid="home-upload-button"
-                  >
-                    <Plus size={16} /> 新建项目
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="btn outline"
+                      onClick={onCreateEmpty}
+                      disabled={busy}
+                      data-testid="home-empty-board-button"
+                      title="先建一块空白画板，进入后再添加图纸"
+                    >
+                      {emptyBusy ? <LoaderCircle size={16} className="spin" /> : <FilePlus size={16} />} {emptyBusy ? '正在建立…' : '新建空白画板'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn primary"
+                      onClick={() => inputRef.current?.click()}
+                      disabled={busy}
+                      data-testid="home-upload-button"
+                    >
+                      <Plus size={16} /> 新建项目
+                    </button>
+                  </>
                 ) : null}
               </div>
             </section>
 
             {!clientMode ? (
               <section className="home-upload" aria-label="上传图纸">
-                {busy ? (
+                {upload ? (
                   <div className="upload-progress" role="status" aria-live="polite" data-testid="upload-progress">
                     <div className="progress-file">
                       <span className="file-tile"><FileText size={22} /></span>
                       <div>
                         <strong>{upload.fileName}</strong>
-                        <span>{upload.phase === 'creating' ? '正在建立图说项目…' : '正在把图纸放上画板…'}</span>
+                        <span>{upload.phase === 'creating' ? '正在检查图纸、建立项目…' : '正在把图纸放上画板…'}</span>
                       </div>
                     </div>
                     <div className="progress-track"><span style={{ width: `${Math.max(4, upload.percent)}%` }} /></div>
@@ -288,13 +304,14 @@ export default function HomePage({ upload, error, onStart, onOpenRecord }: HomeP
                       <span>{upload.phase === 'uploading' ? '上传图纸' : '准备中'}</span>
                       <span>{upload.phase === 'uploading' ? `${upload.percent}%` : '…'}</span>
                     </div>
-                    <p>第一次打开会加载 DWG 解析器，稍等一下就好。</p>
+                    <p>正在检查图纸并上传；第一次打开大图纸会多等一会儿。</p>
                   </div>
                 ) : (
                   <button
                     type="button"
                     className={`dropzone${dragOver ? ' is-over' : ''}`}
                     data-testid="home-dropzone"
+                    disabled={emptyBusy}
                     onClick={() => inputRef.current?.click()}
                     onDragEnter={(event) => { event.preventDefault(); setDragOver(true) }}
                     onDragOver={(event) => { event.preventDefault(); setDragOver(true) }}
@@ -309,10 +326,10 @@ export default function HomePage({ upload, error, onStart, onOpenRecord }: HomeP
                   >
                     <span className="dropzone-icon"><UploadCloud size={20} /></span>
                     <span className="dropzone-copy">
-                      <strong>{dragOver ? '松手，就放到画板上' : '把 CAD 图纸拖到这里，或点击选择文件'}</strong>
-                      <small>上传后直接进入白板，图纸会自动铺满视野</small>
+                      <strong>{dragOver ? '松手，就放到画板上' : '把图纸拖到这里，或点击选择文件'}</strong>
+                      <small>DWG、DXF、PDF、图片都行；上传后直接进入白板，图纸会自动铺满视野</small>
                     </span>
-                    <span className="dropzone-tags"><i>.dwg</i><i>.dxf</i><i>最大 300 MB</i></span>
+                    <span className="dropzone-tags"><i>.dwg</i><i>.dxf</i><i>.pdf</i><i>图片</i><i>最大 300 MB</i></span>
                     <span className="dropzone-cta"><Plus size={15} /> 选择图纸</span>
                   </button>
                 )}
@@ -328,7 +345,7 @@ export default function HomePage({ upload, error, onStart, onOpenRecord }: HomeP
                   <span><ScanLine size={14} /> 框选白底彩线打印</span>
                   <span><ImageIcon size={14} /> 图片、视频都能贴</span>
                   <span><Link2 size={14} /> 客户账号协作</span>
-                  <span><Check size={14} /> DWG / DXF 都支持</span>
+                  <span><Check size={14} /> {DRAWING_FORMATS_LONG} 都支持</span>
                 </div>
                 {demoPath ? (
                   <a className="example-link" href={demoPath} data-testid="demo-link">
@@ -339,7 +356,7 @@ export default function HomePage({ upload, error, onStart, onOpenRecord }: HomeP
                   ref={inputRef}
                   className="visually-hidden"
                   type="file"
-                  accept=".dwg,.dxf"
+                  accept={DRAWING_ACCEPT}
                   data-testid="home-file-input"
                   onChange={(event) => {
                     chooseFile(event.target.files?.[0])
@@ -386,7 +403,7 @@ export default function HomePage({ upload, error, onStart, onOpenRecord }: HomeP
                   <div className="project-empty">
                     <span className="project-empty-icon"><FileText size={26} /></span>
                     <strong>{clientMode ? '还没有分配给你的项目' : '还没有项目'}</strong>
-                    <span>{clientMode ? '请联系项目负责人开通项目权限。' : '上传一张 CAD 图纸，开始第一份设计沟通。'}</span>
+                    <span>{clientMode ? '请联系项目负责人开通项目权限。' : '上传一张图纸，或先新建空白画板，开始第一份设计沟通。'}</span>
                   </div>
                 ) : (
                   <ProjectGrid
@@ -444,7 +461,7 @@ export default function HomePage({ upload, error, onStart, onOpenRecord }: HomeP
                     <span className="how-num">01</span>
                     <span className="how-icon"><UploadCloud size={20} /></span>
                     <h3>把图纸放上来</h3>
-                    <p>DWG 或 DXF 都行。系统会直接读出图纸、图层和颜色，自动铺满屏幕。</p>
+                    <p>DWG、DXF、PDF 或图片都行。CAD 图纸直接读出图层和颜色；PDF / 图片作为高清底图，自动铺满屏幕。</p>
                     <div className="how-viz how-viz-view"><span>＋</span><span>－</span><span>适应全图</span></div>
                   </article>
                   <article className="how-card">
